@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Link rewriting fixture</title>
+  <base href="/docs/guide/sub/">
+</head>
+<body>
+  <main>
+    <article>
+      <h1>Archive link rewriting fixture</h1>
+      <p>This synthetic article verifies mapping-only link rewriting against the original document base URL. It intentionally contains enough explanatory prose that generic extraction retains the paragraphs and their anchors without any site-specific processing.</p>
+      <p>The first group contains <a href="sibling.html">a sibling page</a>, <a href="../guide/index.html?lang=zh#intro">a parent-directory page</a>, <a href="/docs/other.html?x=1&amp;y=2">a query-specific page</a>, and <a href="sub/../sibling.html#part">a normalized duplicate target</a>.</p>
+      <p>The second group contains <a href="https://external.test/page?q=1#frag">an external page</a>, <a href="//cdn.external.test/resource">a protocol-relative external page</a>, and <a href="unarchived.html">an unarchived in-scope page</a>. Only URLs present in archive_paths may become local links; every miss must stay absolute.</p>
+      <p>The third group contains an <a href="#%E6%9C%AC%E5%9C%B0%E9%94%9A%E7%82%B9">encoded local anchor</a>, an <a href="#本地锚点">Unicode local anchor</a>, and a skipped form link placeholder below the heading.</p>
+      <h2 id="本地锚点">Local anchor target</h2>
+      <p>Trailing paragraph with <a href="javascript:alert(1)">a script link</a>, <a href="data:text/plain,hello">a data link</a>, <a href="mailto:someone@example.test">a mail link</a>, and <a href="https://user:secret@example.test/x">a credential link</a>. These must lose href while retaining their visible text.</p>
+      <p>A final prose paragraph ensures the extracted fragment is long enough for all anchors to survive the generic extractor. Additional filler text does not change the intended mapping-only link semantics.</p>
+    </article>
+  </main>
+</body>
+</html>

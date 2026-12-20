@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fallback layout fixture</title>
+</head>
+<body>
+  <div class="site-header">
+    <div class="logo">Fixture Portal</div>
+    <div class="menu"><a href="/one">One</a> <a href="/two">Two</a> <a href="/three">Three</a></div>
+  </div>
+  <div class="cookie-consent">Cookies are used by this synthetic fixture only.</div>
+  <div class="page-wrap">
+    <div class="content-column">
+      <h1>Fallback extraction heading</h1>
+      <p>This synthetic article exists to verify the generic DOM fallback. The first paragraph deliberately contains enough ordinary sentences to make this column the most plausible main content container. It is not copied from any real publication.</p>
+      <p>The second paragraph continues with details about text density, paragraph counts and link penalties. A good generic algorithm should select this content while discarding the site menu, cookie notice, sidebar and footer. <a href="next.html">One useful next-page link</a> appears here.</p>
+      <h2>A subsection worth preserving</h2>
+      <p>The third paragraph adds additional prose so that navigation-heavy areas cannot outrank this column merely because they contain many links. It also mentions <strong>emphasised words</strong> and a <a href="https://external.test/reference">reference outside the archive</a>.</p>
+      <ul><li>First meaningful item</li><li>Second meaningful item</li></ul>
+      <div class="commentary">
+        <p>A commentary-style paragraph is legitimate article content and must not be discarded merely because its class contains a word resembling comment.</p>
+      </div>
+      <p style="display: none">Hidden style text must never be extracted.</p>
+      <p aria-hidden="true">Aria-hidden boilerplate must never be extracted.</p>
+      <p hidden>Hidden attribute text must never be extracted.</p>
+    </div>
+    <div class="sidebar">
+      <h2>Popular links</h2>
+      <a href="/a">A</a> <a href="/b">B</a> <a href="/c">C</a> <a href="/d">D</a>
+      <p>Sidebar advertising text should be discarded.</p>
+    </div>
+  </div>
+  <footer>
+    <p>Footer boilerplate should be removed.</p>
+  </footer>
+</body>
+</html>

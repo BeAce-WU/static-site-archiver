@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StaticSiteArchiver</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/icon48.png" alt="" width="32" height="32">
+    <div><h1>StaticSiteArchiver</h1><p>本地静态网页归档助手</p></div>
+  </header>
+  <main>
+    <label>当前标签页 URL<input id="currentUrl" type="text" readonly></label>
+    <label>本地 App 地址<input id="apiBase" type="text" value="http://127.0.0.1:17861" spellcheck="false"></label>
+    <label>配对码（从桌面 App 复制）<input id="token" type="password" autocomplete="off" spellcheck="false"></label>
+    <p class="hint">仅连接 127.0.0.1 本地接口；配对码只保存在此浏览器的本地扩展存储中。不会自动开始抓取。</p>
+    <div class="actions">
+      <button id="scan" class="primary">1. 预扫描</button>
+      <button id="confirm" disabled>2. 确认开始</button>
+    </div>
+    <section id="estimate" hidden></section>
+    <p id="status" role="status">填写配对码后点击“预扫描”。</p>
+    <p id="result" hidden></p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

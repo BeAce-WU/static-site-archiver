@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>通用清洗测试文章 · 本地夹具</title>
+  <style>.ad-box { color: red; }</style>
+  <script>window.__tracker = "must-not-survive";</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="brand">示例站页眉</div>
+    <nav aria-label="主导航">
+      <a href="/home">首页</a>
+      <a href="/archive">归档</a>
+      <a href="/about">关于</a>
+    </nav>
+  </header>
+
+  <div class="cookie-banner" role="dialog">
+    <p>本站使用 Cookie 提示横幅，此处仅为测试占位。</p>
+    <button type="button">接受全部</button>
+  </div>
+
+  <main id="main">
+    <article>
+      <h1>通用清洗测试文章</h1>
+      <p>这是一篇为本地清洗测试自行编写的长篇示例文章。它不来自任何真实网站，也不包含任何真实站点的内容。文章用多段文字描述通用正文提取、噪声过滤与安全净化的目标，以便正文提取算法能够稳定地把主体内容与页面页眉、侧栏和页脚区分开来。</p>
+      <p>正文应当保留标题、段落、列表、引用、表格和代码片段，同时去掉广告、导航、评论、表单、脚本和样式。这里继续补充一些普通文字，让主体内容具有足够的长度和段落密度，从而降低偶然因素对测试结果的影响。</p>
+
+      <h2 id="section-one">第一节：正文结构</h2>
+      <p>正文中可以出现 <strong>加粗文字</strong>、<em>斜体文字</em>、<code>inline_code()</code> 以及 <a href="sibling.html">同目录的归档页面</a>。也可以出现外部链接，例如 <a href="https://external.test/reference?q=1#part">外部参考资料</a>，清洗之后它仍应指向原始绝对地址。</p>
+      <ul>
+        <li>列表项一：保留普通文本。</li>
+        <li>列表项二：保留嵌套强调 <strong>重点</strong>。</li>
+        <li>列表项三：移除列表项上的事件属性。</li>
+      </ul>
+      <blockquote>
+        <p>这是一段引用占位文字，用来检查引用块和内部段落是否被保留。</p>
+      </blockquote>
+
+      <h2 id="section-two">第二节：表格与代码</h2>
+      <table>
+        <caption>清洗规则示例表</caption>
+        <thead>
+          <tr><th scope="col">输入节点</th><th scope="col">预期处理</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>script</td><td>整棵子树丢弃</td></tr>
+          <tr><td>nav</td><td>作为页面噪声丢弃</td></tr>
+          <tr><td>table</td><td>保留结构并移除内联样式</td></tr>
+        </tbody>
+      </table>
+      <pre><code>def archive_page(source):
+    return source.strip()</code></pre>
+
+      <p>Unicode 字符也必须保持完整：中文、café、naïve 与 emoji 😀。这些字符用于确认真实页面编码、解析和序列化不会破坏文本。</p>
+      <p>如果需要重新阅读前文，可以<a href="#section-one">回到第一节</a>，链接应在离线归档中仍然指向本文对应的小节。</p>
+
+      <form action="/submit" method="post">
+        <label>姓名 <input name="name" value="占位"></label>
+        <textarea name="note">表单占位文本</textarea>
+        <button type="submit">提交</button>
+      </form>
+    </article>
+
+    <section id="comments" class="comments-area">
+      <h2>评论区占位</h2>
+      <p>这是一条不应出现在干净正文中的评论占位文字。</p>
+    </section>
+  </main>
+
+  <aside class="sidebar">
+    <h2>相关推荐</h2>
+    <p>侧栏广告占位，不应出现在清洗结果中。</p>
+  </aside>
+
+  <footer class="site-footer">
+    <p>示例站页脚占位，不应出现在正文中。</p>
+  </footer>
+
+  <iframe src="https://embed.invalid/frame" title="嵌入占位"></iframe>
+  <script>document.write("<p>动态脚本占位</p>");</script>
+</body>
+</html>

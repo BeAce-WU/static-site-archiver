@@ -36,6 +36,14 @@ target/
 
 # 本地状态、数据库、令牌、密钥
 .runtime/
+data/
+settings.json
+tasks.json
+pairing_token
+pairing_token.*
+startup-error.log
+cleanup.log
+UPDATE_INFO.txt
 *.sqlite
 *.sqlite3
 *.db
@@ -44,6 +52,13 @@ target/
 .env.*
 *.pem
 *.key
+*.token
+
+# 本地编译的启动器/目录选择器与二进制成品（由构建脚本生成）
+*.exe
+*.dll
+*.pyd
+*.so
 
 # 浏览器残留与扩展打包私钥
 *.har

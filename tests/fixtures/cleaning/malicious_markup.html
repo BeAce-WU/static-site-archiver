@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Malicious markup fixture</title>
+  <script>window.top.location = "javascript:alert(1)";</script>
+  <style>body { background: url("https://tracker.invalid/pixel"); }</style>
+</head>
+<body>
+  <main>
+    <article>
+      <h1 onclick="alert('title')" style="color:red">Safety test heading</h1>
+      <p id="safe-id" class="article-copy" data-tracker="yes" onmouseover="steal()">This paragraph carries attributes that must be dropped while <strong onfocus="alert(1)">its text remains</strong>. It also has an <a href="javascript:alert('x')" onclick="alert(2)" target="_blank" ping="https://tracker.invalid/ping">unsafe script link</a> and a <a href="  java&#x0A;script:alert(3)">newline-obfuscated link</a>.</p>
+      <p title="kept tooltip" lang="en" dir="ltr">Safe global attributes should survive on this paragraph. There is a <a href="data:text/html,<script>alert(4)</script>">data URL link</a>, a <a href="vbscript:msgbox(1)">vbscript link</a>, a <a href="file:///D:/private.txt">file link</a>, and a <a href="mailto:someone@example.test">mail link</a>.</p>
+      <p>Credential-bearing and malformed links must lose only their href: <a href="https://user:secret@example.test/path">credential URL</a> and <a href="http://[broken">malformed URL</a>. A normal <a href="https://example.test/public?q=1#part" rel="opener" target="_blank">public external link</a> should remain absolute with a fixed rel.</p>
+      <img src="https://tracker.invalid/pixel.png" srcset="https://tracker.invalid/x.png 2x" alt="Descriptive alt text">
+      <p>Visible text after the image must not be lost.</p>
+      <svg xmlns="http://www.w3.org/2000/svg"><script>alert("svg")</script><a xlink:href="javascript:alert(5)">SVG decoy</a></svg>
+      <math><mi>x</mi><annotation-xml encoding="text/html"><script>alert("math")</script></annotation-xml></math>
+      <iframe srcdoc="<script>alert('frame')</script>">Frame fallback text</iframe>
+      <object data="https://embed.invalid/x"></object>
+      <embed src="https://embed.invalid/y">
+      <form action="https://tracker.invalid/post"><label>Hidden form label <input value="secret"></label><button>Submit</button></form>
+      <video poster="https://tracker.invalid/poster.jpg"><source src="https://tracker.invalid/v.mp4"></video>
+      <noscript><p>Noscript fallback tracking text</p></noscript>
+      <template><p>Template inert text</p><script>alert("template")</script></template>
+      <style>p::after { content: "style text"; }</style>
+      <script>var injected = "<p>script text</p>";</script>
+      <!-- hidden comment <script>alert(6)</script> -->
+      <unknown-widget data-x="1"><p>Text inside an unknown wrapper stays visible.</p></unknown-widget>
+      <p>&lt;script&gt;alert("literal")&lt;/script&gt; is escaped text, not markup.</p>
+      <p><a id="keep-anchor" href="#safe-heading">Anchor with an id</a> and <span id="bad id" onclick="x()">span text</span>.</p>
+      <div><h2 id="safe-heading">Heading inside a neutral div</h2><p>Closing paragraph with enough synthetic content for reliable extraction and sanitisation checks.</p></div>
+    </article>
+  </main>
+</body>
+</html>
