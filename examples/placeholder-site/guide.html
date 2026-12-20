@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>示例占位站 · 阅读指南</title>
+</head>
+<body>
+  <header>
+    <nav aria-label="主导航">
+      <a href="index.html">首页</a>
+      <a href="guide.html">阅读指南</a>
+    </nav>
+  </header>
+  <main>
+    <article>
+      <h1>阅读指南</h1>
+      <p>这些占位文字用于验证正文提取。正文应当保留标题、段落和列表，不保留页面导航、广告占位或评论占位。</p>
+      <h2>测试要点</h2>
+      <ul>
+        <li>站内链接可以改写为本地归档链接。</li>
+        <li>脚本、表单和评论占位应当在清洗阶段被移除。</li>
+        <li>受限目录中的页面不应被抓取。</li>
+      </ul>
+      <p>有关使用边界，请阅读项目根目录的免责声明。</p>
+    </article>
+    <section aria-label="评论占位">
+      <h2>评论占位</h2>
+      <p>这是一条不会出现在干净正文中的示例评论。</p>
+    </section>
+  </main>
+  <script>document.documentElement.dataset.placeholder = "true";</script>
+</body>
+</html>
