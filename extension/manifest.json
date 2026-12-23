@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "StaticSiteArchiver",
-  "version": "0.7.0",
+  "version": "0.9.1",
   "description": "Send the current public page URL to the local StaticSiteArchiver desktop app for pre-scan and confirmed archiving.",
   "permissions": ["activeTab", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],

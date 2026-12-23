@@ -7,6 +7,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+from archiver.fs_utils import long_path
+
 
 class HashingCancelled(Exception):
     """Raised when a cooperative cancel request stops a long-running hash."""
@@ -20,7 +22,8 @@ def hash_output_detailed(
 ) -> tuple[str, tuple[tuple[str, int, str], ...]]:
     """Return the archive-level SHA-256 plus (relative path, size, SHA-256) rows."""
 
-    path = Path(path)
+    original_path = Path(path)
+    path = long_path(original_path, force=True)
     digest = hashlib.sha256()
     entries: list[tuple[str, int, str]] = []
     if path.is_dir():
@@ -79,7 +82,7 @@ def hash_output_detailed(
                 on_progress(done, total_chunks)
     overall = whole_digest.hexdigest()
     if not file_entries:
-        file_entries = [(path.name, size, overall)]
+            file_entries = [(original_path.name, size, overall)]
     return overall, tuple(file_entries)
 
 

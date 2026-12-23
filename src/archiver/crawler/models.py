@@ -106,6 +106,8 @@ class CrawlStats:
     pages_failed: int = 0
     links_seen: int = 0
     links_out_of_scope: int = 0
+    links_out_of_domain: int = 0
+    links_out_of_prefix: int = 0
     links_duplicate: int = 0
     links_depth_limited: int = 0
     links_robots_blocked: int = 0
@@ -123,6 +125,7 @@ class CrawlResult:
     failures: tuple[FailureItem, ...]
     stop_reason: StopReason
     stats: CrawlStats
+    link_reports: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

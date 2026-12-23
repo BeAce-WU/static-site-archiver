@@ -59,6 +59,9 @@ class CrawlConfig:
     resource_concurrency: int = DEFAULT_RESOURCE_CONCURRENCY
     ignore_robots: bool = False
     allow_low_interval: bool = False
+    expert_mode: bool = False
+    full_mode: bool = False
+    mirror_mode: bool = False
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     max_redirects: int = DEFAULT_MAX_REDIRECTS
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
@@ -70,15 +73,30 @@ class CrawlConfig:
         object.__setattr__(self, "start_url", start.url)
         object.__setattr__(self, "path_prefix", scope.prefix)
         object.__setattr__(self, "scope", scope)
+        if not isinstance(self.ignore_robots, bool) or not isinstance(self.allow_low_interval, bool) or not isinstance(self.expert_mode, bool) or not isinstance(self.full_mode, bool) or not isinstance(self.mirror_mode, bool):
+            raise ValueError("ignore_robots, allow_low_interval, expert_mode, full_mode and mirror_mode must be booleans")
+        full_active = bool(self.full_mode or self.allow_low_interval or self.expert_mode)
+        if self.expert_mode:
+            max_depth_limit, max_pages_limit = 512, 2_000_000
+            page_concurrency_limit, resource_concurrency_limit = 64, 128
+            minimum_interval = 0.02
+        elif full_active:
+            max_depth_limit, max_pages_limit = 256, 1_000_000
+            page_concurrency_limit, resource_concurrency_limit = 32, 64
+            minimum_interval = 0.05
+        else:
+            max_depth_limit, max_pages_limit = 32, 100_000
+            page_concurrency_limit, resource_concurrency_limit = 8, 16
+            minimum_interval = self.MIN_REQUEST_INTERVAL_SECONDS
         object.__setattr__(
             self,
             "max_depth",
-            _require_int("max_depth", self.max_depth, 0, 32),
+            _require_int("max_depth", self.max_depth, 0, max_depth_limit),
         )
         object.__setattr__(
             self,
             "max_pages",
-            _require_int("max_pages", self.max_pages, 1, 100_000),
+            _require_int("max_pages", self.max_pages, 1, max_pages_limit),
         )
         object.__setattr__(
             self,
@@ -86,21 +104,19 @@ class CrawlConfig:
             _require_float(
                 "request_interval_seconds",
                 self.request_interval_seconds,
-                0.1 if self.allow_low_interval else self.MIN_REQUEST_INTERVAL_SECONDS,
+                minimum_interval,
                 3600.0,
             ),
         )
-        if not isinstance(self.ignore_robots, bool) or not isinstance(self.allow_low_interval, bool):
-            raise ValueError("ignore_robots and allow_low_interval must be booleans")
         object.__setattr__(
             self,
             "page_concurrency",
-            _require_int("page_concurrency", self.page_concurrency, 1, 8),
+            _require_int("page_concurrency", self.page_concurrency, 1, page_concurrency_limit),
         )
         object.__setattr__(
             self,
             "resource_concurrency",
-            _require_int("resource_concurrency", self.resource_concurrency, 1, 16),
+            _require_int("resource_concurrency", self.resource_concurrency, 1, resource_concurrency_limit),
         )
         object.__setattr__(
             self,

@@ -168,7 +168,7 @@ body.sidebar-right .sidebar { border-right: 0; border-left: 1px solid var(--bord
 .settings-links { display: flex; gap: 8px; margin: 15px 0 4px; }
 .info-text { white-space: pre-line; line-height: 1.7; }
 
-/* v0.7.0 incremental: one-screen new task dialog, scan state and candidate picker */
+/* v0.9.1: one-screen new task dialog, scan state and candidate picker */
 #newTaskModal .modal-card { width: 840px; }
 #newTaskModal .modal-body { padding-top: 12px; padding-bottom: 8px; }
 #newTaskModal .grid2 { grid-template-columns: minmax(0, .9fr) minmax(0, 1.4fr); }
@@ -239,3 +239,48 @@ body.sidebar-right .sidebar { border-right: 0; border-left: 1px solid var(--bord
   .bottom-bar { padding: 7px 9px; gap: 7px; }
   .btn { padding: 6px 9px; }
 }
+
+/* v0.9.1：图吧工具箱式外壳，左侧只放一级大分类，主区在首页/工具卡片页之间切换 */
+.main-shell { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.toolbox-sidebar { width: 248px; flex: none; display: flex; flex-direction: column; min-height: 0; padding: 12px 10px 8px; background: var(--panel); border-right: 1px solid var(--border); }
+.toolbox-brand { display: flex; align-items: center; gap: 8px; padding: 2px 8px 10px; font-weight: 700; font-size: 14px; color: var(--text); flex: none; }
+.ssa-icon { display: inline-block; width: 16px; height: 16px; flex: none; background-color: currentColor; -webkit-mask: var(--ssa-icon) center / contain no-repeat; mask: var(--ssa-icon) center / contain no-repeat; vertical-align: -3px; }
+.toolbox-brand-icon { width: 18px; height: 18px; --ssa-icon: url("assets/tool-icons/layout-grid.svg"); color: var(--accent-2); }
+.toolbox-nav { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding-right: 2px; }
+.toolbox-main-cat { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); font-size: 13px; font-weight: 550; cursor: pointer; }
+.toolbox-main-cat:hover, .toolbox-main-cat:focus-visible { background: var(--panel-2); border-color: var(--border); outline: none; }
+.toolbox-main-cat.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.toolbox-main-cat .ssa-icon { opacity: .9; }
+.toolbox-main-cat-label { flex: 1; min-width: 0; line-height: 1.35; }
+.toolbox-mode-hint { margin: 8px 6px 0; padding-top: 8px; border-top: 1px solid var(--border); flex: none; }
+.main-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.tool-view { flex: 1; min-width: 0; min-height: 0; }
+.tool-view[hidden] { display: none !important; }
+#homeView { display: flex; flex-direction: column; }
+#homeView > .workspace { flex: 1; min-height: 0; }
+.toolbox-zone-page { display: flex; flex-direction: column; overflow-y: auto; padding: 18px 22px 24px; }
+.zone-head { flex: none; margin-bottom: 14px; }
+.zone-head h2 { margin: 0 0 6px; font-size: 18px; font-weight: 650; color: var(--text); }
+.zone-head .hint { margin: 0; }
+.tool-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; align-content: start; }
+.tool-card { display: flex; align-items: flex-start; gap: 11px; width: 100%; text-align: left; padding: 14px 15px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+.tool-card:hover, .tool-card:focus-visible { border-color: var(--accent); background: var(--panel-2); outline: none; }
+.tool-card .ssa-icon { width: 24px; height: 24px; margin-top: 2px; color: var(--accent-2); opacity: .95; }
+.tool-card-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tool-card-name { font-size: 13px; font-weight: 650; line-height: 1.35; }
+.tool-card-desc { font-size: 12px; line-height: 1.45; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 工具小窗口（复用原 modal 样式；锁定提示只在窗口高级区出现） */
+.tool-dialog .modal-card { width: min(660px, 92vw); }
+.tool-dialog .field textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 6px; padding: 8px 9px; min-height: 92px; resize: vertical; font: inherit; }
+.tool-dialog .tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tool-dialog .tool-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 4px; }
+.tool-advanced { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.tool-advanced-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.tool-advanced-head strong { font-size: 13px; }
+.tool-advanced-head .hint { margin: 0; }
+.tool-advanced-body { margin-top: 8px; }
+.tool-dialog .tool-result { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow: auto; max-height: 200px; }
+.tool-dialog .ssa-icon { margin-right: 2px; }
+#toolDialogTitle { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 900px) { .toolbox-sidebar { width: 200px; } #homeView > .stats-strip { padding-left: 10px; padding-right: 10px; } .toolbox-zone-page { padding: 14px 14px 18px; } }

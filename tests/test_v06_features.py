@@ -1,4 +1,4 @@
-"""v0.7.0: one-click API flow, alternate formats, hashes, responsive HTML, packs."""
+"""v0.9.0: one-click API flow, alternate formats, hashes, responsive HTML, packs."""
 
 from __future__ import annotations
 

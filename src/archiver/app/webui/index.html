@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>StaticSiteArchiver v0.7.0</title>
-  <link rel="stylesheet" href="style.css?v=0704">
+  <title>StaticSiteArchiver v0.9.1</title>
+  <link rel="stylesheet" href="style.css?v=0904">
   <script>
     window.__ssaErrors = [];
     window.addEventListener("error", function (event) {
@@ -20,7 +20,7 @@
     <header class="topbar">
       <div class="brand">
         <img id="appIcon" src="../assets/app.png" alt="">
-        <div><strong>StaticSiteArchiver</strong><span id="versionBadge">v0.7.0</span></div>
+        <div><strong>StaticSiteArchiver</strong><span id="versionBadge">v0.9.1</span></div>
       </div>
       <nav class="topmenus" id="topMenus">
         <div class="menu-wrap"><button class="menu-btn" data-menu="tasks" data-i18n="menu.tasks"></button><div class="menu-panel" id="menuTasks"></div></div>
@@ -32,57 +32,69 @@
       </nav>
     </header>
 
-    <section class="stats-strip" id="statsStrip" aria-label="filters">
-      <button class="stat-chip" data-filter="all"><span data-i18n="filter.all"></span><strong id="count-all">0</strong></button>
-      <button class="stat-chip" data-filter="queue"><span data-i18n="filter.queue"></span><strong id="count-queue">0</strong></button>
-      <button class="stat-chip" data-filter="running"><span data-i18n="filter.running"></span><strong id="count-running">0</strong></button>
-      <button class="stat-chip" data-filter="unfinished"><span data-i18n="filter.unfinished"></span><strong id="count-unfinished">0</strong></button>
-      <button class="stat-chip" data-filter="completed"><span data-i18n="filter.completed"></span><strong id="count-completed">0</strong></button>
-      <button class="stat-chip" data-filter="failed"><span data-i18n="filter.failed"></span><strong id="count-failed">0</strong></button>
-      <span class="stats-spacer"></span>
-      <span id="currentProgress" class="current-progress"></span>
-    </section>
-
-    <div class="workspace" id="workspace">
-      <aside class="sidebar" id="sidebar">
-        <div class="sidebar-head">
-          <span data-i18n="sidebar.categories"></span>
-          <button id="collapseSidebar" class="icon-btn" title="collapse">☰</button>
-        </div>
-        <div id="categoryList" class="category-list"></div>
-        <div class="sidebar-foot" id="pagerInfo"></div>
+    <div class="main-shell" id="mainShell">
+      <aside class="toolbox-sidebar" id="toolboxSidebar" aria-label="工具箱分区与工具入口">
+        <div class="toolbox-brand"><span class="ssa-icon toolbox-brand-icon" aria-hidden="true"></span><span data-i18n="toolbox.title">工具箱</span></div>
+        <nav class="toolbox-nav" id="toolboxNav" aria-label="工具箱一级分类"></nav>
+        <p class="hint toolbox-mode-hint" id="toolboxModeHint"></p>
       </aside>
-      <main class="task-area">
-        <div class="task-table-wrap">
-          <table class="task-table">
-            <thead><tr>
-              <th data-i18n="column.source"></th><th data-i18n="column.name"></th><th data-i18n="column.path"></th><th data-i18n="column.format"></th>
-              <th data-i18n="column.size"></th><th data-i18n="column.progress"></th><th data-i18n="column.status"></th><th data-i18n="column.actions"></th>
-            </tr></thead>
-            <tbody id="taskList"></tbody>
-          </table>
-          <div id="emptyState" class="empty-state"><div class="empty-icon">⇩</div><p data-i18n="empty.title"></p><span data-i18n="empty.hint"></span></div>
-        </div>
-        <div class="pager" id="pager"></div>
-      </main>
-    </div>
 
-    <footer class="bottom-bar">
-      <button id="newTaskBtn" class="btn primary big" data-i18n="button.newTask"></button>
-      <div class="bulk-actions">
-        <button id="startBtn" class="btn" data-i18n="button.start"></button>
-        <button id="pauseBtn" class="btn" data-i18n="button.pause"></button>
-        <button id="resumeBtn" class="btn" data-i18n="button.resume"></button>
-        <button id="stopAllBtn" class="btn danger" data-i18n="button.stopAll"></button>
-        <button id="openOutputBtn" class="btn" data-i18n="button.openOutput"></button>
-      </div>
-    </footer>
+      <section class="main-pane" id="mainPane" aria-label="任务与归档">
+        <div class="tool-view toolbox-home" id="homeView">
+          <section class="stats-strip" id="statsStrip" aria-label="filters">
+            <button class="stat-chip" data-filter="all"><span data-i18n="filter.all"></span><strong id="count-all">0</strong></button>
+            <button class="stat-chip" data-filter="queue"><span data-i18n="filter.queue"></span><strong id="count-queue">0</strong></button>
+            <button class="stat-chip" data-filter="running"><span data-i18n="filter.running"></span><strong id="count-running">0</strong></button>
+            <button class="stat-chip" data-filter="unfinished"><span data-i18n="filter.unfinished"></span><strong id="count-unfinished">0</strong></button>
+            <button class="stat-chip" data-filter="completed"><span data-i18n="filter.completed"></span><strong id="count-completed">0</strong></button>
+            <button class="stat-chip" data-filter="failed"><span data-i18n="filter.failed"></span><strong id="count-failed">0</strong></button>
+            <span class="stats-spacer"></span>
+            <span id="currentProgress" class="current-progress"></span>
+          </section>
+
+          <div class="workspace" id="workspace">
+            <main class="task-area">
+              <div class="task-table-wrap">
+                <table class="task-table">
+                  <thead><tr>
+                    <th data-i18n="column.source"></th><th data-i18n="column.name"></th><th data-i18n="column.path"></th><th data-i18n="column.format"></th>
+                    <th data-i18n="column.size"></th><th data-i18n="column.progress"></th><th data-i18n="column.status"></th><th data-i18n="column.actions"></th>
+                  </tr></thead>
+                  <tbody id="taskList"></tbody>
+                </table>
+                <div id="emptyState" class="empty-state"><div class="empty-icon">⇩</div><p data-i18n="empty.title"></p><span data-i18n="empty.hint"></span></div>
+              </div>
+              <div class="pager" id="pager"></div>
+            </main>
+          </div>
+
+          <footer class="bottom-bar">
+            <button id="newTaskBtn" class="btn primary big" data-i18n="button.newTask"></button>
+            <div class="bulk-actions">
+              <button id="startBtn" class="btn" data-i18n="button.start"></button>
+              <button id="pauseBtn" class="btn" data-i18n="button.pause"></button>
+              <button id="resumeBtn" class="btn" data-i18n="button.resume"></button>
+              <button id="stopAllBtn" class="btn danger" data-i18n="button.stopAll"></button>
+              <button id="openOutputBtn" class="btn" data-i18n="button.openOutput"></button>
+            </div>
+          </footer>
+        </div>
+
+        <section class="tool-view toolbox-zone-page" id="zoneView" hidden aria-live="polite">
+          <div class="zone-head">
+            <h2 id="zoneTitle"></h2>
+            <p class="hint" id="zoneHint"></p>
+          </div>
+          <div class="tool-card-grid" id="zoneToolGrid"></div>
+        </section>
+      </section>
+    </div>
     <div class="statusbar"><span id="statusMessage" data-i18n="status.ready"></span><span id="statusCounts"></span></div>
   </div>
 
   <dialog id="newTaskModal" class="modal">
     <div class="modal-card">
-      <div class="modal-head"><h2 data-i18n="dialog.newTask"></h2><button class="icon-btn close-dialog" data-close="newTaskModal">✕</button></div>
+      <div class="modal-head"><h2 id="newTaskTitle" data-i18n="dialog.newTask"></h2><button class="icon-btn close-dialog" data-close="newTaskModal">✕</button></div>
       <div class="modal-body">
         <div id="scanEntryView">
           <label class="field"><span data-i18n="field.url"></span><input id="taskUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.org/docs/"></label>
@@ -99,6 +111,7 @@
               <div><span data-i18n="estimate.time"></span><strong id="estimateTime"></strong></div>
             </div>
             <p class="hint" data-i18n="estimate.hint"></p>
+            <p id="scanRangeSummary" class="hint"></p>
           </section>
           <div class="candidate-head"><h4 data-i18n="candidate.pages"></h4><span id="pageCandidateSummary" class="hint"></span><button id="toggleAllPages" class="link-btn" type="button" data-i18n="candidate.none"></button></div>
           <div id="pageCandidates" class="candidate-list"></div>
@@ -118,9 +131,11 @@
           <details id="advancedDetails" class="advanced">
             <summary data-i18n="advanced.title"></summary>
             <div class="advanced-body">
+              <p id="archiveAdvancedHint" class="hint locked">需在设置开启满血/专家模式后解锁</p>
               <label class="field"><span data-i18n="field.pathPrefix"></span><input id="pathPrefix" type="text" placeholder="/docs/"></label>
+              <label class="field"><span data-i18n="field.relaxWholeSite"></span><input id="relaxWholeSite" type="checkbox"></label>
               <div class="grid3">
-                <label class="field"><span data-i18n="field.maxDepth"></span><input id="maxDepth" type="number" min="0" max="32" value="2"></label>
+                <label class="field"><span data-i18n="field.maxDepth"></span><input id="maxDepth" type="number" min="0" max="32" value="32"></label>
                 <label class="field"><span data-i18n="field.maxPages"></span><input id="maxPages" type="number" min="1" max="100000" value="100"></label>
                 <label class="field"><span data-i18n="field.interval"></span><input id="interval" type="number" min="1.5" max="3600" step="0.1" value="1.5"></label>
               </div>
@@ -132,6 +147,9 @@
                 <label class="check-row"><input id="keepImages" type="checkbox" checked><span data-i18n="settings.keepImages"></span></label>
                 <label class="check-row"><input id="keepFonts" type="checkbox" checked><span data-i18n="settings.keepFonts"></span></label>
               </div>
+              <label class="check-row"><input id="mirrorMode" type="checkbox" disabled><span>完整离线镜像（高级）</span></label>
+              <p id="mirrorModeHint" class="hint locked">需在设置开启满血/专家模式后解锁</p>
+              <label class="check-row"><input id="ignoreRobotsTask" type="checkbox" disabled><span>忽略 robots.txt（专家高风险，默认关闭）</span></label>
               <p class="hint locked" data-i18n="hint.robotsLocked"></p>
             </div>
           </details>
@@ -163,7 +181,7 @@
         <label class="check-row"><input id="setReduce" type="checkbox"><span data-i18n="settings.reduceMotion"></span></label>
         <h3 data-i18n="settings.layout"></h3>
         <div class="grid2">
-          <label class="field"><span data-i18n="settings.sidebar"></span><select id="setSidebar"><option value="left" data-i18n="settings.left"></option><option value="right" data-i18n="settings.right"></option></select></label>
+          <label class="field" hidden><span data-i18n="settings.sidebar"></span><select id="setSidebar"><option value="left" data-i18n="settings.left"></option><option value="right" data-i18n="settings.right"></option></select></label>
           <label class="check-row"><input id="setPagination" type="checkbox"><span data-i18n="settings.pagination"></span></label>
         </div>
         <label class="field narrow"><span data-i18n="settings.pageSize"></span><input id="setPageSize" type="number" min="5" max="200" value="20"></label>
@@ -196,8 +214,12 @@
         </div>
         <label class="field"><span data-i18n="field.browserPath"></span><div class="path-row"><input id="setBrowserPath" type="text" autocomplete="off"><button id="detectBrowserBtn" class="btn" type="button" data-i18n="button.detect"></button></div></label>
         <p id="engineDetectStatus" class="hint"></p>
-        <label class="check-row"><input id="setIgnoreRobots" type="checkbox"><span data-i18n="settings.ignoreRobots"></span></label>
         <p class="hint" data-i18n="settings.fullModeRisk"></p>
+        <h3 data-i18n="settings.expertMode"></h3>
+        <p class="hint" data-i18n="settings.expertModeHint"></p>
+        <label class="check-row"><input id="setExpertMode" type="checkbox"><span data-i18n="settings.enableExpertMode"></span></label>
+        <p class="hint" data-i18n="settings.expertModeRisk"></p>
+        <label class="check-row"><input id="setIgnoreRobots" type="checkbox"><span data-i18n="settings.ignoreRobots"></span></label>
         <h3 data-i18n="settings.extension"></h3>
         <label class="check-row"><input id="setBrowser" type="checkbox"><span data-i18n="settings.enableBrowser"></span></label>
         <label class="field"><span data-i18n="settings.pairing"></span><div class="path-row"><input id="setPairing" type="text" readonly><button id="copyPairing" class="btn" data-i18n="button.copy"></button><button id="refreshPairing" class="btn" data-i18n="button.refresh"></button></div></label>
@@ -233,6 +255,14 @@
     </div>
   </dialog>
 
+  <dialog id="toolDialog" class="modal tool-dialog" aria-labelledby="toolDialogTitle">
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="toolDialogTitle"></h2><button class="icon-btn close-dialog" data-close="toolDialog" aria-label="关闭">✕</button></div>
+      <div class="modal-body" id="toolDialogBody"></div>
+      <div class="modal-footer"><button class="btn primary close-dialog" data-close="toolDialog">关闭</button></div>
+    </div>
+  </dialog>
+
   <dialog id="confirmModal" class="modal small-modal">
     <div class="modal-card">
       <div class="modal-head"><h2 data-i18n="confirm.title"></h2><button class="icon-btn close-dialog" data-close="confirmModal">✕</button></div>
@@ -241,11 +271,28 @@
     </div>
   </dialog>
 
+  <dialog id="expertConfirmModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-head"><h2 data-i18n="expertConfirm.title"></h2><button class="icon-btn close-dialog" data-close="expertConfirmModal">✕</button></div>
+      <div class="modal-body">
+        <div id="expertStep1"><p class="hint hash-bad" data-i18n="expertConfirm.step1"></p></div>
+        <div id="expertStep2" hidden><p class="hint hash-bad" data-i18n="expertConfirm.step2"></p></div>
+        <div id="expertStep3" hidden>
+          <p class="hint" data-i18n="expertConfirm.step3"></p>
+          <label class="check-row"><input id="expertConfirmCheck" type="checkbox"><span data-i18n="expertConfirm.exactConsent"></span></label>
+          <p class="hint" data-i18n="expertConfirm.logNote"></p>
+        </div>
+      </div>
+      <div class="modal-footer"><button id="expertConfirmCancel" class="btn close-dialog" data-close="expertConfirmModal" data-i18n="button.cancel"></button><button id="expertConfirmOk" class="btn danger" data-i18n="expertConfirm.continue"></button></div>
+    </div>
+  </dialog>
+
   <div id="contextMenu" class="context-menu" hidden></div>
   <div id="toast" class="toast" role="status" hidden></div>
-  <script src="i18n.js?v=0701"></script>
-  <script src="i18n-more.js?v=0701"></script>
-  <script src="i18n-extra.js?v=0704"></script>
-  <script src="app.js?v=0707"></script>
+  <script src="i18n.js?v=0901"></script>
+  <script src="i18n-more.js?v=0901"></script>
+  <script src="i18n-extra.js?v=0901"></script>
+  <script src="app.js?v=0904"></script>
+  <script src="toolbox.js?v=0904"></script>
 </body>
 </html>

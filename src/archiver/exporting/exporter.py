@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 
 from lxml import etree, html
 
+from archiver import bench as _bench
 from archiver.cleaning.links import EXTERNAL_LINK_REL
 from archiver.cleaning.models import CleanedPage
 from archiver.cleaning.sanitizer import (
@@ -24,6 +25,7 @@ from archiver.cleaning.sanitizer import (
     TAG_HTML_ATTRIBUTES,
 )
 from archiver.crawler.url_policy import UrlPolicyError, normalize_http_url
+from archiver.fs_utils import exists as path_exists, long_path, write_checksum_manifest
 
 from .models import (
     ArchivePlan,
@@ -55,6 +57,28 @@ _DANGEROUS_RAW_STARTS = (
     "<script", "<style", "<iframe", "<svg", "<math", "<object", "<embed",
     "<img", "<html", "<body", "<head", "<!doctype",
 )
+
+
+def _find_dangerous_raw_element(fragment: str, markers: tuple[str, ...]) -> tuple[str, int] | None:
+    """Find a raw dangerous tag using a tag-name boundary, not a substring.
+
+    The old ``"<head" in fragment`` check falsely flagged the legitimate
+    styled element ``<header>`` (its next character is a word character, so
+    it is not the raw forbidden ``<head>`` element).
+    """
+
+    lower = fragment.lower()
+    for marker in markers:
+        start = 0
+        while True:
+            index = lower.find(marker, start)
+            if index < 0:
+                break
+            end = index + len(marker)
+            if end == len(lower) or lower[end] in " \t\r\n/>":
+                return marker, index
+            start = index + 1
+    return None
 _STYLE_UNSAFE = re.compile(
     r"url\s*\(|@import|expression\s*\(|javascript\s*:|vbscript\s*:|behavior\s*:|-moz-binding|\\|[<>\x00-\x1f]",
     re.IGNORECASE,
@@ -63,20 +87,23 @@ _ASSET_PATH_RE = re.compile(r"assets/[A-Za-z0-9._-]+\.(?:css|png|jpg|jpeg|gif|we
 
 
 def _is_link_like(path: Path) -> bool:
-    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    target = long_path(path)
+    return target.is_symlink() or (hasattr(target, "is_junction") and target.is_junction())
 
 
 def _fsync_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
+    target = long_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
 
 
 def _fsync_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as handle:
+    target = long_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("wb") as handle:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
@@ -107,6 +134,7 @@ class ArchiveExporter:
         unicode_name: bool = False,
         assets: Mapping[str, bytes] | None = None,
         content_format: str = "html",
+        preserve_staging_on_error: bool = False,
     ) -> ExportResult:
         if not isinstance(plan, ArchivePlan):
             raise ExportContractError("plan must be an ArchivePlan")
@@ -134,6 +162,7 @@ class ArchiveExporter:
                     raise ExportContractError("asset data must be bytes")
                 asset_files[path] = bytes(data)
 
+        _render_started = _bench.now()
         entries, resolved_title = self._prepare_entries(plan, cleaned_pages, locale)
         if content_format == "html":
             local_paths = {"index.html", *(entry.planned.archive_path for entry in entries), *asset_files.keys()}
@@ -169,48 +198,73 @@ class ArchiveExporter:
             if asset_files:
                 raise ExportContractError("style assets are only supported for HTML content")
             rendered = render_alternative_archive(entries, content_format, locale)
+        _bench.record("export.render", _bench.now() - _render_started)
 
         self._ensure_output_root()
         destination_parent = self._ensure_subdir(subdir_parts)
+        try:
+            required_bytes = sum(len(text.encode("utf-8")) for text in rendered.values()) + sum(len(data) for data in asset_files.values())
+            free_bytes = shutil.disk_usage(long_path(destination_parent)).free
+            if free_bytes < required_bytes + 8 * 1024 * 1024:
+                raise OSError("disk_full: insufficient free space for local staging")
+        except OSError as exc:
+            if "disk_full" in str(exc):
+                raise ExportError(str(exc)) from exc
         archive_name = self._choose_name(output_name, destination_parent, export_format, plan)
         final_path = destination_parent / (
             f"{archive_name}.zip" if export_format is ExportFormat.ZIP else archive_name
         )
-        if final_path.exists() or _is_link_like(final_path):
+        if path_exists(final_path) or _is_link_like(final_path):
             raise OutputExistsError(f"output already exists and is never overwritten: {final_path}")
 
         staging_parent = self._output_root / ".staging"
         self._ensure_directory(staging_parent, self._output_root)
         token = secrets.token_hex(8)
         token_dir = staging_parent / token
-        token_dir.mkdir()
+        long_path(token_dir).mkdir()
         payload_dir = token_dir / "payload"
-        payload_dir.mkdir()
+        long_path(payload_dir).mkdir()
+        retain_staging = False
         try:
-            for archive_path in sorted(rendered):
-                _fsync_write(self._safe_target(payload_dir, archive_path), rendered[archive_path])
-            for asset_path in sorted(asset_files):
-                _fsync_write_bytes(self._safe_target(payload_dir, asset_path), asset_files[asset_path])
+            _stage_write_started = _bench.now()
+            try:
+                for archive_path in sorted(rendered):
+                    _fsync_write(self._safe_target(payload_dir, archive_path), rendered[archive_path])
+                for asset_path in sorted(asset_files):
+                    _fsync_write_bytes(self._safe_target(payload_dir, asset_path), asset_files[asset_path])
+            finally:
+                _bench.record("export.stage_write", _bench.now() - _stage_write_started)
             if export_format is ExportFormat.ZIP:
                 index_members = [name for name in rendered if name in {"index.html", "index.txt", "index.md", "index.json"}]
                 members = [*index_members, *sorted(path for path in rendered if path not in index_members), *sorted(asset_files)]
                 temporary_zip = token_dir / f"{archive_name}.zip"
                 write_verified_zip(payload_dir, members, temporary_zip)
-                os.rename(temporary_zip, final_path)
+                os.rename(long_path(temporary_zip), long_path(final_path))
             else:
-                os.rename(payload_dir, final_path)
+                with _bench.timer("export.checksums"):
+                    write_checksum_manifest(payload_dir)
+                os.rename(long_path(payload_dir), long_path(final_path))
             return ExportResult(
                 format=export_format,
                 archive_name=archive_name,
                 path=final_path,
                 page_count=len(entries),
             )
+        except Exception as exc:
+            if preserve_staging_on_error:
+                retain_staging = True
+                try:
+                    setattr(exc, "staging_path", str(token_dir))
+                except Exception:
+                    pass
+            raise
         finally:
-            shutil.rmtree(token_dir, ignore_errors=True)
-            try:
-                staging_parent.rmdir()
-            except OSError:
-                pass
+            if not retain_staging:
+                shutil.rmtree(long_path(token_dir), ignore_errors=True)
+                try:
+                    staging_parent.rmdir()
+                except OSError:
+                    pass
 
     def _prepare_entries(
         self,
@@ -269,8 +323,13 @@ class ArchiveExporter:
         dangerous = _DANGEROUS_RAW_STARTS if styled else _DANGEROUS_RAW_STARTS
         if styled or local_images:
             dangerous = tuple(marker for marker in _DANGEROUS_RAW_STARTS if marker != "<img")
-        if any(marker in lower for marker in dangerous):
-            raise ExportContractError("cleaned fragment contains a forbidden raw element")
+        found = _find_dangerous_raw_element(fragment, dangerous)
+        if found is not None:
+            marker, index = found
+            snippet = fragment[max(0, index - 80): index + 180].replace("\n", " ")[:260]
+            raise ExportContractError(
+                f"cleaned fragment contains forbidden raw element {marker!r} in {current_path}: {snippet!r}"
+            )
         try:
             wrapper = html.fragment_fromstring(
                 fragment.encode("utf-8"),
@@ -366,11 +425,11 @@ class ArchiveExporter:
             self._workspace_root.mkdir(parents=True, exist_ok=True)
         root = self._workspace_root.resolve()
         output = self._output_root
-        if output.exists() or _is_link_like(output):
-            if _is_link_like(output) or not output.is_dir():
+        if path_exists(output) or _is_link_like(output):
+            if _is_link_like(output) or not long_path(output).is_dir():
                 raise ExportContractError("output root must be a real directory, not a link or file")
         else:
-            output.mkdir(parents=True)
+            long_path(output).mkdir(parents=True)
         resolved = output.resolve()
         if not self._explicit_output_root and (resolved.parent != root or resolved.name != "output"):
             raise ExportContractError("output root escaped the workspace root")
@@ -400,11 +459,11 @@ class ArchiveExporter:
 
     @staticmethod
     def _ensure_directory(path: Path, parent_root: Path) -> None:
-        if path.exists() or _is_link_like(path):
-            if _is_link_like(path) or not path.is_dir():
+        if path_exists(path) or _is_link_like(path):
+            if _is_link_like(path) or not long_path(path).is_dir():
                 raise ExportContractError("output path contains a link or non-directory")
         else:
-            path.mkdir()
+            long_path(path).mkdir()
         resolved = path.resolve()
         if not resolved.is_relative_to(parent_root.resolve()):
             raise ExportContractError("output directory escapes the approved output root")
@@ -444,7 +503,7 @@ class ArchiveExporter:
         suffix = ".zip" if export_format is ExportFormat.ZIP else ""
         if explicit is not None:
             target = destination_parent / (explicit + suffix)
-            if target.exists() or _is_link_like(target):
+            if path_exists(target) or _is_link_like(target):
                 raise OutputExistsError(f"output already exists and is never overwritten: {target}")
             return explicit
         parsed_host = urlsplit(plan.pages[0].canonical_url).hostname or "archive"
@@ -453,7 +512,7 @@ class ArchiveExporter:
         for _ in range(20):
             candidate = f"{host}-{stamp}-{secrets.token_hex(4)}"
             target = destination_parent / (candidate + suffix)
-            if not target.exists() and not _is_link_like(target):
+            if not path_exists(target) and not _is_link_like(target):
                 return candidate
         raise OutputExistsError("could not allocate a unique output name")
 

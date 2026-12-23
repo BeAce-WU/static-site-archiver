@@ -103,7 +103,7 @@ def build_external_command(
         "--wait=" + str(wait),
         "--tries=2",
         "--timeout=15",
-        "--user-agent=StaticSiteArchiver/0.7.0",
+                "--user-agent=StaticSiteArchiver/0.9.1",
         "--directory-prefix=" + str(output_dir),
     ]
     if ignore_robots:

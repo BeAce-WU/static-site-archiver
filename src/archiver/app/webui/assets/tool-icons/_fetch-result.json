@@ -1,0 +1,107 @@
+{
+  "version": "1.96.0",
+  "source": "https://unpkg.com/lucide-static@1.96.0",
+  "mirror": "https://cdn.jsdelivr.net/npm/lucide-static@1.96.0/",
+  "files": {
+    "globe": {
+      "bytes": 407,
+      "sha256": "bc7e386f02dcc769666e62cd5ed5a2514296315644022573618c2af8ba97bfb2"
+    },
+    "download": {
+      "bytes": 397,
+      "sha256": "ffb4b092b2efa7e559ea48a0ca097a7e7784697cb74655ddc07694f185656d52"
+    },
+    "eraser": {
+      "bytes": 460,
+      "sha256": "7e2d7c511097578a97028be962193aaaef70e389320f45724c9f348b1d47ae11"
+    },
+    "package": {
+      "bytes": 524,
+      "sha256": "3afe5a7a53959d3efbff611d9479c073501f3905b3c4449afb60b411524aa989"
+    },
+    "wrench": {
+      "bytes": 494,
+      "sha256": "739a26d1000e9dbe626ed3f3bedecc2d8c91bf4f6bece2416b550c4037a0ff13"
+    },
+    "puzzle": {
+      "bytes": 762,
+      "sha256": "90ce37f3766539d843c158fd992cd7a16022a0bf2be218cfb4c597fda8c7414e"
+    },
+    "settings": {
+      "bytes": 665,
+      "sha256": "baf1882142451c462eb61d858e355669a4e0e8cb22d5f6e02af0e23f85d4172e"
+    },
+    "layout-grid": {
+      "bytes": 498,
+      "sha256": "b814ecb6079eed745e83c8f600f5d90a791b2100b55303e40703ee03eb9030e4"
+    },
+    "book-open-text": {
+      "bytes": 577,
+      "sha256": "b97dadfd9f1f7dcfac40353bb75a5026ab42abc315e66b11bdc1e2aeee2f7532"
+    },
+    "file-text": {
+      "bytes": 524,
+      "sha256": "0d5573498e6722949ba5eb11d7020bcb8a76787b513ce3f2a7bdcf94f18e3c6f"
+    },
+    "file-output": {
+      "bytes": 519,
+      "sha256": "7327df75a5c83a08bfcaf3facbf0e8653564222cd9961edf32647ac588b26e43"
+    },
+    "folder-archive": {
+      "bytes": 521,
+      "sha256": "5df83580e82aa3448070e5c34c99d4e912ed77ddc3db8a1e7ffa6b705966b012"
+    },
+    "fingerprint": {
+      "bytes": 690,
+      "sha256": "6f830a61e738e602d1bdeb772ad454b30111568bee18ccd480ce4aa97c9bee54"
+    },
+    "file-down": {
+      "bytes": 507,
+      "sha256": "3d32efdbd20f57717a8e249c08e890b1e92c6779f541d92b61eb01e07a42f744"
+    },
+    "terminal": {
+      "bytes": 340,
+      "sha256": "f6b57316fd7b27381cad709ca56d3d218870a1841af3834685c5be9b1a54d500"
+    },
+    "copy": {
+      "bytes": 414,
+      "sha256": "58c7a53641227670aa42e6fd9f64cf39791ef7f787c5583482bae8c96ae17c9e"
+    },
+    "app-window": {
+      "bytes": 411,
+      "sha256": "8eaede6715a033445198083fa071f2bb0e244bc15191a1744aba0fa6355752c0"
+    },
+    "archive": {
+      "bytes": 418,
+      "sha256": "bd2bedf584f4101fef198a6db7efeabe2d817b35d43df9a13212eda4d35486b1"
+    },
+    "repeat-2": {
+      "bytes": 425,
+      "sha256": "55dd013dfdd0a0a39a78f8cea33eea1c334663ed3c0ca5065f61902b07dcf71c"
+    },
+    "shield-check": {
+      "bytes": 498,
+      "sha256": "84110fa25fc06f498e06204c54cdb7bbcfde34b487389637ff97a72901d95e1c"
+    },
+    "network": {
+      "bytes": 523,
+      "sha256": "53053250ad13ddc7be23fd358ac77f4859e03713949b0e2ea304f3dc9551cfd6"
+    },
+    "monitor": {
+      "bytes": 424,
+      "sha256": "b50c6102aae590c17d51413a51e25f14f2ca5096d64d1ed879f4c02f73bd9cd4"
+    },
+    "command": {
+      "bytes": 373,
+      "sha256": "f91671c8a342b00e2e0b99dfb478b91498717cda513f77fa4c16c4e873515511"
+    },
+    "hash": {
+      "bytes": 448,
+      "sha256": "6804e9efbae1eb5a9bfdfcf6fb4c1a2c11a6f371d7355a91434c503e407f0f02"
+    },
+    "LICENSE": {
+      "bytes": 3208,
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57"
+    }
+  }
+}

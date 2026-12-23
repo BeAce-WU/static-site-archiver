@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from archiver import bench as _bench
+from archiver.ssl_context import get_shared_ssl_context
 from .config import CrawlConfig
 from .transport import HttpResponse, TransportError, TransportTimeout
 
@@ -71,14 +73,16 @@ class HttpxTransport:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout_seconds must be finite and positive")
         self._timeout_seconds = timeout
+        _client_started = _bench.now()
         self._client = httpx.AsyncClient(
             follow_redirects=False,
             timeout=httpx.Timeout(timeout),
             trust_env=False,
-            verify=True,
+            verify=get_shared_ssl_context(),
             auth=None,
             cookies=None,
         )
+        _bench.record("http.client_build", _bench.now() - _client_started)
 
     @classmethod
     def from_config(cls, config: CrawlConfig) -> HttpxTransport:

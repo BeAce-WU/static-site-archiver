@@ -14,7 +14,7 @@ EXTENSION = ROOT / "extension"
 def test_manifest_uses_minimal_permissions_and_local_api_only() -> None:
     manifest = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "0.7.0"
+    assert manifest["version"] == "0.9.1"
     assert set(manifest["permissions"]) == {"activeTab", "storage"}
     assert manifest["host_permissions"] == ["http://127.0.0.1/*"]
     assert "content_scripts" not in manifest

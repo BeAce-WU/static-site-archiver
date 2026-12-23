@@ -11,12 +11,14 @@ import shutil
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from archiver import bench as _bench
 from archiver.cleaning import PageCleaner
 from archiver.crawler.config import CrawlConfig
 from archiver.crawler.engine import CrawlEngine
@@ -56,6 +58,21 @@ class _PauseGateTransport:
         await self._inner.aclose()
 
 
+def _aggregate_link_samples(reports: tuple[dict, ...], limit: int = 20) -> dict:
+    keys = ("out_of_domain", "out_of_prefix", "depth_limited", "max_pages_limited", "static_resource")
+    result: dict[str, list[str]] = {key: [] for key in keys}
+    seen: dict[str, set[str]] = {key: set() for key in keys}
+    for report in reports:
+        samples = report.get("samples") or {}
+        for key in keys:
+            for url in samples.get(key) or ():
+                if len(result[key]) >= limit:
+                    break
+                if url not in seen[key]:
+                    seen[key].add(url); result[key].append(str(url))
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class TaskSpec:
     start_url: str
@@ -64,7 +81,7 @@ class TaskSpec:
     path_prefix: str | None = None
     container: str = "zip"
     content_format: str = "html"
-    max_depth: int = 2
+    max_depth: int | None = None
     max_pages: int = 100
     request_interval_seconds: float = 1.5
     page_concurrency: int = 1
@@ -75,11 +92,19 @@ class TaskSpec:
     external_output_mode: str = "process"
     browser_path: str = ""
     ignore_robots: bool = False
+    expert_mode: bool = False
+    full_mode: bool = False
+    archive_mode: str = "clean"
     keep_images: bool = True
     keep_fonts: bool = True
     preserve_style: bool = True
     expected_sha256: str = ""
     excluded_urls: tuple[str, ...] = ()
+    relax_to_whole_site: bool = False
+
+    def __post_init__(self) -> None:
+        if self.max_depth is None:
+            object.__setattr__(self, "max_depth", 512 if self.expert_mode else (256 if self.full_mode else 32))
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +128,8 @@ class TaskRecord:
     external_output_mode: str = "process"
     browser_path: str = ""
     ignore_robots: bool = False
+    expert_mode: bool = False
+    full_mode: bool = False
     keep_images: bool = True
     keep_fonts: bool = True
     status: str = "queued"
@@ -126,6 +153,16 @@ class TaskRecord:
     current_url: str = ""
     updated_at: float = 0.0
     error_code: str = ""
+    asset_downloaded: tuple[str, ...] = ()
+    asset_skipped: tuple[str, ...] = ()
+    asset_failed: tuple[str, ...] = ()
+    staging_path: str = ""
+    cache_ready: bool = False
+    archive_mode: str = "clean"
+    integrity_ok: bool = True
+    integrity_report: dict = field(default_factory=dict)
+    link_reports: tuple[dict, ...] = ()
+    link_samples: dict = field(default_factory=dict)
 
     @property
     def domain(self) -> str:
@@ -146,6 +183,8 @@ class _Runtime:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     scan_cancel_event: threading.Event = field(default_factory=threading.Event)
     process: object | None = None
+    repackage: bool = False
+    resources_only: bool = False
 
 
 def default_downloads_dir() -> Path | None:
@@ -270,7 +309,7 @@ class TaskManager:
                     container=str(row.get("container") or "zip"),
                     content_format=str(row.get("content_format") or "html"),
                     path_prefix=row.get("path_prefix"),
-                    max_depth=int(row.get("max_depth", 2)),
+                    max_depth=int(row.get("max_depth") if row.get("max_depth") is not None else (512 if bool(row.get("expert_mode")) else (256 if bool(row.get("full_mode")) else 32))),
                     max_pages=int(row.get("max_pages", 100)),
                     request_interval_seconds=float(row.get("request_interval_seconds", 1.5)),
                     page_concurrency=int(row.get("page_concurrency", 1)),
@@ -281,6 +320,9 @@ class TaskManager:
                     external_output_mode=str(row.get("external_output_mode") or "process"),
                     browser_path=str(row.get("browser_path") or ""),
                     ignore_robots=bool(row.get("ignore_robots", False)),
+                    expert_mode=bool(row.get("expert_mode", False)),
+                    full_mode=bool(row.get("full_mode", False)),
+                    archive_mode=str(row.get("archive_mode") or ("mirror" if (bool(row.get("full_mode")) or bool(row.get("expert_mode"))) and bool(row.get("preserve_style", True)) and str(row.get("content_format") or "html") == "html" else "clean")),
                     keep_images=bool(row.get("keep_images", True)),
                     keep_fonts=bool(row.get("keep_fonts", True)),
                     status=str(row.get("status") or "stopped"),
@@ -304,6 +346,15 @@ class TaskManager:
                     current_url=str(row.get("current_url") or ""),
                     updated_at=float(row.get("updated_at", now)),
                     error_code=str(row.get("error_code") or ""),
+                    asset_downloaded=tuple(str(x) for x in (row.get("asset_downloaded") or ())),
+                    asset_skipped=tuple(str(x) for x in (row.get("asset_skipped") or ())),
+                    asset_failed=tuple(str(x) for x in (row.get("asset_failed") or ())),
+                    staging_path=str(row.get("staging_path") or ""),
+                    cache_ready=bool(row.get("cache_ready", False)),
+                    integrity_ok=bool(row.get("integrity_ok", True)),
+                    integrity_report=dict(row.get("integrity_report") or {}),
+                    link_reports=tuple(dict(item) for item in (row.get("link_reports") or ()) if isinstance(item, dict)),
+                    link_samples=dict(row.get("link_samples") or {}),
                 )
             except (KeyError, TypeError, ValueError):
                 continue
@@ -333,6 +384,7 @@ class TaskManager:
             self.write_log("已恢复上次会话的任务记录；中断任务需重新开始，从头抓取")
 
     def _persist_locked(self) -> None:
+        started = _bench.now()
         try:
             self.paths.data_dir.mkdir(parents=True, exist_ok=True)
             temporary = self.tasks_file.with_name(f"{self.tasks_file.name}.{secrets.token_hex(4)}.tmp")
@@ -351,6 +403,8 @@ class TaskManager:
                     pass
         except OSError:
             pass
+        finally:
+            _bench.record("state.persist", _bench.now() - started)
 
     @property
     def settings(self) -> Settings:
@@ -371,9 +425,12 @@ class TaskManager:
 
     def _make_config(self, spec: TaskSpec) -> CrawlConfig:
         try:
+            prefix = spec.path_prefix.strip() if spec.path_prefix and spec.path_prefix.strip() else None
+            if spec.relax_to_whole_site and prefix is None:
+                prefix = "/"
             return CrawlConfig(
                 start_url=spec.start_url.strip(),
-                path_prefix=spec.path_prefix.strip() if spec.path_prefix and spec.path_prefix.strip() else None,
+                path_prefix=prefix,
                 max_depth=spec.max_depth,
                 max_pages=spec.max_pages,
                 request_interval_seconds=spec.request_interval_seconds,
@@ -381,6 +438,9 @@ class TaskManager:
                 resource_concurrency=spec.resource_concurrency,
                 ignore_robots=spec.ignore_robots,
                 allow_low_interval=spec.request_interval_seconds < 1.5,
+                expert_mode=spec.expert_mode,
+                full_mode=bool(spec.full_mode or self.settings.full_mode_enabled),
+                mirror_mode=spec.archive_mode == "mirror",
                 timeout_seconds=15.0,
             )
         except ValueError as exc:
@@ -388,12 +448,26 @@ class TaskManager:
 
     def _validate_spec(self, spec: TaskSpec) -> TaskSpec:
         settings = self.settings
+        if spec.ignore_robots and not settings.expert_mode_enabled:
+            raise ServiceError("expert_mode_required")
+        if spec.expert_mode and not settings.expert_mode_enabled:
+            raise ServiceError("expert_mode_required")
         if not settings.full_mode_enabled and (
             spec.crawl_engine != "static"
             or spec.ignore_robots
+            or spec.expert_mode
+            or spec.full_mode
             or spec.request_interval_seconds < 1.5
+            or spec.max_depth > 32 or spec.max_pages > 100_000
+            or spec.page_concurrency > 8 or spec.resource_concurrency > 16
         ):
             raise ServiceError("full_mode_required")
+        if not settings.expert_mode_enabled and (
+            spec.max_depth > 256 or spec.max_pages > 1_000_000
+            or spec.page_concurrency > 32 or spec.resource_concurrency > 64
+            or spec.request_interval_seconds < 0.05
+        ):
+            raise ServiceError("expert_mode_required")
         config = self._make_config(spec)
         if spec.crawl_engine not in {"static", "external", "browser"}:
             raise ServiceError("unsupported crawl engine")
@@ -411,6 +485,13 @@ class TaskManager:
             raise ServiceError("container must be zip or folder")
         if not isinstance(spec.preserve_style, bool):
             raise ServiceError("preserve_style must be a boolean")
+        if spec.archive_mode not in {"clean", "mirror"}:
+            raise ServiceError("unsupported archive mode")
+        if spec.archive_mode == "mirror":
+            if not settings.full_mode_enabled:
+                raise ServiceError("full_mode_required")
+            if spec.content_format != "html" or not spec.preserve_style:
+                raise ServiceError("mirror_requires_html_styled")
         expected = spec.expected_sha256.strip().lower()
         if expected and (len(expected) != 64 or any(ch not in "0123456789abcdef" for ch in expected)):
             raise ServiceError("expected SHA-256 must be 64 hexadecimal characters")
@@ -454,6 +535,9 @@ class TaskManager:
             external_output_mode=spec.external_output_mode,
             browser_path=spec.browser_path.strip(),
             ignore_robots=spec.ignore_robots,
+            expert_mode=spec.expert_mode,
+            full_mode=bool(spec.full_mode or settings.full_mode_enabled),
+            archive_mode=spec.archive_mode,
             keep_images=spec.keep_images,
             keep_fonts=spec.keep_fonts,
             max_depth=config.max_depth,
@@ -484,6 +568,9 @@ class TaskManager:
             external_output_mode=spec.external_output_mode,
             browser_path=spec.browser_path,
             ignore_robots=spec.ignore_robots,
+            expert_mode=spec.expert_mode,
+            full_mode=spec.full_mode,
+            archive_mode=spec.archive_mode,
             keep_images=spec.keep_images,
             keep_fonts=spec.keep_fonts,
             status="queued",
@@ -530,6 +617,9 @@ class TaskManager:
             external_output_mode=spec.external_output_mode,
             browser_path=spec.browser_path,
             ignore_robots=spec.ignore_robots,
+            expert_mode=spec.expert_mode,
+            full_mode=spec.full_mode,
+            archive_mode=spec.archive_mode,
             keep_images=spec.keep_images,
             keep_fonts=spec.keep_fonts,
             status="pending_scan",
@@ -574,6 +664,8 @@ class TaskManager:
 
     def _log_experimental_choice(self, task_id: str, spec: TaskSpec) -> None:
         choices: list[str] = []
+        if spec.expert_mode:
+            choices.append("专家/自担责任模式=已开启（用户三次确认；本机日志记录，不上传）")
         if spec.crawl_engine != "static":
             choices.append(f"抓取引擎={spec.crawl_engine}")
         if spec.ignore_robots:
@@ -592,6 +684,7 @@ class TaskManager:
             self._log(task_id, "满血/实验模式用户选项（已显式确认自担责）: " + ", ".join(choices))
 
     def _append_log_line_unlocked(self, line: str) -> None:
+        started = _bench.now()
         try:
             self.paths.data_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -606,6 +699,8 @@ class TaskManager:
                 handle.write(line + "\n")
         except OSError:
             pass
+        finally:
+            _bench.record("log.append", _bench.now() - started)
 
     def write_log(self, message: str) -> None:
         """Persist a UI-level diagnostic without showing technical detail in the UI."""
@@ -641,11 +736,60 @@ class TaskManager:
             self._runtimes[task_id] = _Runtime(threading.Event(), CancelToken(), None, True)
             self._records[task_id] = replace(
                 record, status="queued", phase="", current=0, total=0, error="", error_code="", result_path="",
-                current_url="", updated_at=time.time(),
+                current_url="", staging_path="", asset_downloaded=(), asset_skipped=(), asset_failed=(),
+                updated_at=time.time(),
             )
             if task_id not in self._pending:
                 self._pending.append(task_id)
             self._log(task_id, "开始抓取" if record.scan_result else "开始任务")
+            self._condition.notify_all()
+            return True
+
+    def repackage_task(self, task_id: str) -> bool:
+        """Queue a local-only repackage from persisted staging (no network crawl)."""
+
+        with self._condition:
+            record = self._records.get(task_id)
+            runtime = self._runtimes.get(task_id)
+            if record is None or runtime is None:
+                return False
+            if record.status in {"running", "paused", "scanning"} or record.crawl_engine == "external" or not record.cache_ready:
+                return False
+            new_runtime = _Runtime(threading.Event(), CancelToken(), None, True)
+            new_runtime.repackage = True
+            self._runtimes[task_id] = new_runtime
+            self._records[task_id] = replace(
+                record, status="queued", phase="", current=0, total=0, error="", error_code="",
+                current_url="", staging_path="",
+                updated_at=time.time(),
+            )
+            if task_id not in self._pending:
+                self._pending.append(task_id)
+            self._log(task_id, "安排仅从本地暂存重新打包（不联网抓取）")
+            self._condition.notify_all()
+            return True
+
+    def replenish_resources(self, task_id: str) -> bool:
+        """Queue resource-only continuation from cached pages; never re-crawl pages."""
+        with self._condition:
+            record = self._records.get(task_id)
+            runtime = self._runtimes.get(task_id)
+            if record is None or runtime is None:
+                return False
+            if record.status in {"running", "paused", "scanning"} or record.crawl_engine == "external" or not record.cache_ready:
+                return False
+            if record.archive_mode != "mirror":
+                return False
+            new_runtime = _Runtime(threading.Event(), CancelToken(), None, True)
+            new_runtime.resources_only = True
+            self._runtimes[task_id] = new_runtime
+            self._records[task_id] = replace(
+                record, status="queued", phase="", current=0, total=0, error="", error_code="",
+                current_url="", staging_path="", updated_at=time.time(),
+            )
+            if task_id not in self._pending:
+                self._pending.append(task_id)
+            self._log(task_id, "只补资源/缺失（不重抓已完成页面，不联网抓取页面）")
             self._condition.notify_all()
             return True
 
@@ -820,6 +964,9 @@ class TaskManager:
             external_output_mode=record.external_output_mode,
             browser_path=record.browser_path,
             ignore_robots=record.ignore_robots,
+            expert_mode=record.expert_mode,
+            full_mode=record.full_mode,
+            archive_mode=record.archive_mode,
             keep_images=record.keep_images,
             keep_fonts=record.keep_fonts,
             preserve_style=record.preserve_style,
@@ -901,9 +1048,13 @@ class TaskManager:
                 self._persist_locked()
 
         try:
-            estimate = self.estimate_spec(
-                spec, on_progress=progress, cancel_event=runtime.scan_cancel_event
-            )
+            _scan_started = _bench.now()
+            try:
+                estimate = self.estimate_spec(
+                    spec, on_progress=progress, cancel_event=runtime.scan_cancel_event
+                )
+            finally:
+                _bench.record("scan.total", _bench.now() - _scan_started)
         except Exception as exc:
             with self._lock:
                 item = self._records.get(task_id)
@@ -938,6 +1089,7 @@ class TaskManager:
                 self._log(task_id, "扫描已取消")
                 return
             scan_result = self._estimate_to_dict(estimate)
+            _bench.set_counter("scan.pages_estimated", int(estimate.pages_estimated))
             self._records[task_id] = replace(
                 item,
                 status="scanned",
@@ -1108,7 +1260,9 @@ class TaskManager:
         browser_path: str = "",
         browser_profile_dir: Path | None = None,
     ) -> CrawlEngine:
+        _transport_started = _bench.now()
         inner = HttpxTransport.from_config(config)
+        _bench.record("pre.http_client", _bench.now() - _transport_started)
         if browser_path:
             from archiver.browser_transport import BrowserTransport
 
@@ -1148,6 +1302,9 @@ class TaskManager:
             external_output_mode=settings.external_output_mode,
             browser_path=settings.browser_path,
             ignore_robots=settings.ignore_robots,
+            expert_mode=settings.expert_mode_enabled,
+            full_mode=settings.full_mode_enabled,
+            archive_mode="mirror" if settings.full_mode_enabled and settings.preserve_style and str(getattr(settings, "default_content_format", "html")) == "html" else "clean",
             keep_images=settings.keep_images,
             keep_fonts=settings.keep_fonts,
         )
@@ -1214,9 +1371,9 @@ class TaskManager:
             self.paths.root / "cache",
             data / "cache",
             data / "tmp",
-            data / "webview2-v0.7.0" / "EBWebView" / "Default" / "Cache",
-            data / "webview2-v0.7.0" / "EBWebView" / "Default" / "Code Cache",
-            data / "webview2-v0.7.0" / "EBWebView" / "Default" / "GPUCache",
+            data / "webview2-v0.9.1" / "EBWebView" / "Default" / "Cache",
+            data / "webview2-v0.9.1" / "EBWebView" / "Default" / "Code Cache",
+            data / "webview2-v0.9.1" / "EBWebView" / "Default" / "GPUCache",
         ]
         existing = [path for path in candidates if path.exists()]
         self.write_log("清空缓存候选: " + (", ".join(str(path) for path in existing) if existing else "(无)"))
@@ -1257,7 +1414,7 @@ class TaskManager:
                 runtime.gate.set()
                 self._log(task_id, "后台任务启动")
             try:
-                if record.crawl_engine == "external":
+                if record.crawl_engine == "external" and not runtime.repackage:
                     self._run_external_task(task_id, runtime)
                 else:
                     asyncio.run(self._run_task(task_id, runtime))
@@ -1281,8 +1438,120 @@ class TaskManager:
     def _runtime_cancelled(runtime: _Runtime) -> bool:
         return runtime.cancel_event.is_set() or runtime.token.is_cancelled()
 
+    async def _run_mirror_task(
+        self, task_id: str, runtime: _Runtime, record: TaskRecord, config: CrawlConfig,
+        pages: list, cache, preloaded_assets: list[tuple[str, str, bytes]], *,
+        download_allowed: bool, link_reports: tuple[dict, ...] = (),
+    ) -> None:
+        from archiver.mirror import MirrorArchiver, MirrorIntegrityError
+        from archiver.exporting.hashing import HashingCancelled, hash_output_detailed
+
+        reports = tuple(dict(item) for item in link_reports)
+        samples = _aggregate_link_samples(reports)
+        self._mutate(task_id, phase="assets", current=0, total=0, current_url="", link_reports=reports, link_samples=samples)
+        aggregate = {
+            key: sum(int(item.get(key, 0) or 0) for item in reports)
+            for key in ("found", "accepted", "out_of_scope", "out_of_domain", "out_of_prefix", "depth_limited", "duplicate", "excluded", "robots_blocked", "max_pages_limited", "static_resource")
+        }
+        self._log(task_id, f"链接发现汇总（{len(reports)} 页）：发现 {aggregate['found']}，纳入候选 {aggregate['accepted']}，超深度 {aggregate['depth_limited']}，外域 {aggregate['out_of_scope']}，已访问 {aggregate['duplicate']}，robots不允许 {aggregate['robots_blocked']}，排除 {aggregate['excluded']}，静态资源 {aggregate['static_resource']}，页数上限 {aggregate['max_pages_limited']}")
+        self._log(task_id, f"范围确认：effective_path_prefix={record.path_prefix or '自动推断'}；最大深度={config.max_depth}；页数上限={config.max_pages}；out_of_domain={aggregate.get('out_of_domain', 0)}；out_of_prefix={aggregate.get('out_of_prefix', 0)}")
+        for _sample_key, _sample_label in (("out_of_domain", "外域"), ("out_of_prefix", "越前缀"), ("depth_limited", "超深度"), ("max_pages_limited", "超页数"), ("static_resource", "静态资源")):
+            if samples.get(_sample_key):
+                self._log(task_id, f"{_sample_label}样本（最多20）：" + " | ".join(samples[_sample_key]))
+        for item in reports[:24]:
+            self._log(task_id, f"链接报告 {item.get('url')}：发现 {item.get('found', 0)}，纳入 {item.get('accepted', 0)}，超深度 {item.get('depth_limited', 0)}，外域 {item.get('out_of_scope', 0)}，已访问 {item.get('duplicate', 0)}，robots {item.get('robots_blocked', 0)}，静态资源 {item.get('static_resource', 0)}，页数上限 {item.get('max_pages_limited', 0)}，排除 {item.get('excluded', 0)}")
+        builder = MirrorArchiver(
+            config, cache=cache, allow_loopback_for_tests=self._allow_loopback, resolver=self._resolver,
+            preloaded_assets=preloaded_assets, download_allowed=download_allowed,
+            cancel_check=lambda: self._runtime_cancelled(runtime),
+        )
+        try:
+            with _bench.timer("mirror.build"):
+                mirror = await builder.build(
+                    pages, output_dir=Path(record.output_dir),
+                    output_name=None if (runtime.repackage or runtime.resources_only) else (record.output_name or None),
+                    container=record.container,
+                )
+        except asyncio.CancelledError as exc:
+            raise _TaskStopped() from exc
+        except MirrorIntegrityError as exc:
+            self._mutate(task_id, integrity_ok=False, integrity_report=exc.report, link_reports=reports, cache_ready=cache.has_pages())
+            self._log(task_id, "归档完整性自检失败：" + str(exc)[:900])
+            raise ServiceError(str(exc)) from exc
+        if self._runtime_cancelled(runtime):
+            raise _TaskStopped()
+        self._mutate(
+            task_id, phase="hash", current=0, total=1, cache_ready=True,
+            integrity_ok=mirror.integrity_ok, integrity_report=mirror.report,
+            asset_downloaded=tuple(mirror.downloaded_urls), asset_skipped=tuple(mirror.skipped_events),
+            asset_failed=tuple(mirror.failed_events), link_reports=reports,
+        )
+        try:
+            _hash_started = _bench.now()
+            try:
+                sha256_hex, file_hashes = hash_output_detailed(
+                    mirror.path,
+                    on_progress=lambda cur, tot: self._mutate(task_id, phase="hash", current=cur, total=tot),
+                    cancelled=lambda: self._runtime_cancelled(runtime),
+                )
+            finally:
+                _bench.record("hash.total", _bench.now() - _hash_started)
+        except HashingCancelled as exc:
+            raise _TaskStopped() from exc
+        if self._runtime_cancelled(runtime):
+            raise _TaskStopped()
+        _bench.set_counter("hash.files", len(file_hashes))
+        expected = record.expected_sha256.strip().lower()
+        hash_match = (sha256_hex.lower() == expected) if expected else None
+        file_list = tuple((name, size) for name, size, _digest in file_hashes)
+        size_bytes = mirror.path.stat().st_size if mirror.path.is_file() else sum(item[1] for item in file_hashes)
+        incomplete_count = len(mirror.missing_resources)
+        structural_ok = bool(mirror.report.get("structural_ok", not mirror.integrity_errors))
+        final_status = "completed" if structural_ok else "failed"
+        final_error = "" if structural_ok else f"ServiceError: integrity_failed: structural errors in archive: {mirror.integrity_errors[:3]}"
+        final_error_code = "" if structural_ok else "integrity_failed"
+        self._mutate(
+            task_id, status=final_status, phase="done", current=1, total=1,
+            pages=mirror.page_count, size_bytes=size_bytes, result_path=str(mirror.path),
+            name=(record.name if record.output_name else mirror.archive_name), error=final_error, error_code=final_error_code,
+            sha256=sha256_hex, hash_match=hash_match, file_list=file_list, file_hashes=file_hashes,
+            current_url="", staging_path="", cache_ready=True, integrity_ok=mirror.integrity_ok,
+            integrity_report=mirror.report, link_reports=reports,
+        )
+        self._log(
+            task_id,
+            f"镜像归档{'完成' if mirror.integrity_ok else '已生成但不完整'}：{mirror.path}；页面 {mirror.page_count}，类型统计 {mirror.counts}，生成 {mirror.generated_bytes} 字节，下载 {mirror.downloaded_bytes} 字节；缺失/外部未收录 {len(mirror.missing_resources)}，跳过 {len(mirror.skipped_resources)}；完整性自检 {'通过' if mirror.integrity_ok else '未通过（不标记成功）'}",
+        )
+        self._log(task_id, f"整体 SHA-256 {sha256_hex}；本地产物指纹（非源站官方校验值）")
+        status_counts = mirror.report.get("resource_status_counts", {})
+        self._log(task_id, f"资源状态统计：成功 {status_counts.get('success', 0)}，可重试失败 {status_counts.get('retryable_failed', 0)}，不可本地收录 {status_counts.get('unavailable', 0)}，追踪器跳过 {status_counts.get('tracker_skipped', 0)}，占位跳过 {status_counts.get('placeholder_skipped', 0)}，其他失败 {status_counts.get('other_failed', 0)}，外部未收录 {status_counts.get('external_uncollected', 0)}")
+        for missing in mirror.missing_resources[:30]:
+            self._log(task_id, "缺失/未收录：" + str(missing)[:300])
+        for skipped in mirror.skipped_resources[:20]:
+            self._log(task_id, "跳过资源：" + str(skipped)[:300])
+
+    @staticmethod
+    def _cache_signature(record: TaskRecord) -> str:
+        return json.dumps({
+            "source_url": record.source_url,
+            "path_prefix": record.path_prefix or "",
+            "max_depth": record.max_depth,
+            "max_pages": record.max_pages,
+            "crawl_engine": record.crawl_engine,
+            "preserve_style": record.preserve_style,
+            "content_format": record.content_format,
+            "keep_images": record.keep_images,
+            "keep_fonts": record.keep_fonts,
+            "ignore_robots": record.ignore_robots,
+            "expert_mode": record.expert_mode,
+            "full_mode": record.full_mode,
+            "archive_mode": record.archive_mode,
+            "excluded_urls": list(record.excluded_urls),
+        }, ensure_ascii=False, sort_keys=True)
+
     async def _run_task(self, task_id: str, runtime: _Runtime) -> None:
         runtime.loop = asyncio.get_running_loop()
+        _task_started = _bench.now()
         record = self.get_task(task_id)
         if record is None:
             return
@@ -1303,6 +1572,9 @@ class TaskManager:
             external_output_mode=record.external_output_mode,
             browser_path=record.browser_path,
             ignore_robots=record.ignore_robots,
+            expert_mode=record.expert_mode,
+            full_mode=record.full_mode,
+            archive_mode=record.archive_mode,
             keep_images=record.keep_images,
             keep_fonts=record.keep_fonts,
             preserve_style=record.preserve_style,
@@ -1310,7 +1582,9 @@ class TaskManager:
             expected_sha256=record.expected_sha256,
             excluded_urls=record.excluded_urls,
         )
+        _config_started = _bench.now()
         config = self._make_config(spec)
+        _bench.record("pre.config", _bench.now() - _config_started)
         processed = 0
 
         def on_event(event) -> None:
@@ -1328,65 +1602,258 @@ class TaskManager:
                     current_url=event.url,
                 )
 
-        browser_path = record.browser_path if record.crawl_engine == "browser" else ""
-        engine = self._make_engine(
-            config, runtime.gate, record.excluded_urls,
-            browser_path=browser_path,
-            browser_profile_dir=self.paths.data_dir / "browser-profiles" / task_id,
+        from .task_cache import CacheIncompleteError, TaskStagingCache
+
+        _cache_open_started = _bench.now()
+        cache = TaskStagingCache(
+            self.paths.data_dir / "task-cache" / task_id,
+            task_id,
+            self._cache_signature(record),
         )
-        result = await engine.run(config, cancel_token=runtime.token, on_event=on_event)
-        if self._runtime_cancelled(runtime):
-            raise _TaskStopped()
-        if not result.pages:
-            raise ServiceError(f"crawl produced no HTML pages ({result.stop_reason.value})")
+        _bench.record("pre.cache_open", _bench.now() - _cache_open_started)
+        _cache_check_started = _bench.now()
+        if not cache.valid:
+            self._log(task_id, "暂存不完整，只能重新开始：" + (cache.invalid_reason or "未知原因"))
+            cache.reset()
+        _bench.record("pre.cache_check", _bench.now() - _cache_check_started)
+        _state_init_started = _bench.now()
+        self._mutate(task_id, cache_ready=cache.has_pages())
+        _bench.record("pre.state_init", _bench.now() - _state_init_started)
         bundle = None
-        # HTML in either output mode may carry bundled same-origin images.
-        # Complete mode also keeps same-origin styles; reader mode skips CSS.
-        if record.content_format == "html":
-            collector = AssetCollector(
-                config,
-                allow_loopback_for_tests=self._allow_loopback,
-                resolver=self._resolver,
-                gate=runtime.gate,
-                cancelled=lambda: self._runtime_cancelled(runtime),
-                excluded_urls=record.excluded_urls,
-                include_styles=record.preserve_style,
-                keep_images=record.keep_images,
-                keep_fonts=record.keep_fonts,
-            )
-            self._mutate(task_id, phase="assets", current=0, total=0, current_url="")
+        if runtime.resources_only:
+            if record.crawl_engine == "external" or record.archive_mode != "mirror":
+                raise ServiceError("resume_cache_incomplete: resource-only retry requires mirror staging cache")
             try:
-                bundle = await collector.collect(result.pages)
-            except AssetCollectionCancelled as exc:
-                raise _TaskStopped() from exc
-            for warning in bundle.warnings[:40]:
-                self._log(task_id, warning)
-            self._log(task_id, f"同源资源 {len(bundle.files)} 个，共 {sum(len(value) for value in bundle.files.values())} 字节")
+                result_pages = cache.load_pages()
+                preloaded_assets = cache.load_preloaded_assets()
+            except CacheIncompleteError as exc:
+                self._log(task_id, "暂存不完整，不能只补资源：" + str(exc))
+                raise ServiceError("resume_cache_incomplete: " + str(exc)) from exc
+            if not result_pages:
+                self._log(task_id, "暂存不完整：没有已保存页面")
+                raise ServiceError("resume_cache_incomplete: no cached pages")
+            self._log(task_id, f"只补资源：读取本地缓存页面 {len(result_pages)}；已完成资源 {len(preloaded_assets)}；不运行页面抓取")
+            await self._run_mirror_task(
+                task_id, runtime, record, config, result_pages, cache, preloaded_assets,
+                download_allowed=True, link_reports=record.link_reports,
+            )
+            return
+        if runtime.repackage:
+            if record.crawl_engine == "external":
+                raise ServiceError("resume_cache_incomplete: external engine mode has no local cache")
+            try:
+                result_pages = cache.load_pages()
+                bundle = cache.load_bundle() if record.content_format == "html" else None
+            except CacheIncompleteError as exc:
+                self._log(task_id, "暂存不完整，只能重新开始：" + str(exc))
+                raise ServiceError("resume_cache_incomplete: " + str(exc)) from exc
+            if not result_pages:
+                self._log(task_id, "暂存不完整：没有已保存页面，只能重新开始")
+                raise ServiceError("resume_cache_incomplete: no cached pages")
+            if record.archive_mode == "mirror":
+                try:
+                    mirror_preloaded = cache.load_preloaded_assets()
+                except CacheIncompleteError as exc:
+                    self._log(task_id, "暂存不完整，只能重新开始：" + str(exc))
+                    raise ServiceError("resume_cache_incomplete: " + str(exc)) from exc
+                await self._run_mirror_task(
+                    task_id, runtime, record, config, result_pages, cache, mirror_preloaded,
+                    download_allowed=False, link_reports=record.link_reports,
+                )
+                return
+            if record.content_format == "html":
+                missing_style_map = [page.final_url for page in result_pages if page.final_url not in cache.page_styles]
+                if missing_style_map:
+                    self._log(task_id, f"暂存不完整：{len(missing_style_map)} 个页面的资源映射尚未完成，请使用续抓重试而不是离线重打包")
+                    raise ServiceError("resume_cache_incomplete: page resource map is incomplete")
+                if bundle is not None:
+                    # Older v0.9.0 caches only carried failed manifest entries
+                    # (not the full event lists, and no skipped list). Restore
+                    # the original task's complete lists once, then persist them.
+                    if not cache.failed_events and record.asset_failed:
+                        bundle.failed = tuple(record.asset_failed)
+                    if not cache.skipped_events and record.asset_skipped:
+                        bundle.skipped = tuple(record.asset_skipped)
+                    cache.record_asset_results(bundle.downloaded, bundle.skipped, bundle.failed)
+                    self._log(
+                        task_id,
+                        f"本地缓存资源记录：成功 {len(bundle.downloaded)}，跳过 {len(bundle.skipped)}，失败 {len(bundle.failed)}（跳过/失败清单保留）",
+                    )
+
+            result = SimpleNamespace(
+                pages=tuple(result_pages),
+                stop_reason=SimpleNamespace(value="local_repackage"),
+            )
+            self._log(
+                task_id,
+                f"仅从本地暂存重新打包（不联网抓取）：页面 {len(result_pages)}，缓存资源 {len(bundle.files) if bundle else 0}",
+            )
+            self._mutate(task_id, phase="clean", current=0, total=len(result_pages), current_url="", cache_ready=True)
+        else:
+            resume_pages = []
+            preloaded_assets = []
+            _resume_check_started = _bench.now()
+            if cache.has_pages():
+                try:
+                    resume_pages = cache.load_pages()
+                    preloaded_assets = cache.load_preloaded_assets()
+                except CacheIncompleteError as exc:
+                    self._log(task_id, "暂存不完整，只能重新开始：" + str(exc))
+                    cache.reset()
+                    resume_pages, preloaded_assets = [], []
+            _bench.record("pre.resume_check", _bench.now() - _resume_check_started)
+            if resume_pages:
+                processed = len(resume_pages)
+                self._log(
+                    task_id,
+                    f"从本地暂存续抓：已完成页面 {len(resume_pages)}，已完成资源 {len(preloaded_assets)}；只补未完成/失败/缺失 URL",
+                )
+                self._mutate(task_id, current=processed, total=config.max_pages, cache_ready=True)
+            browser_path = record.browser_path if record.crawl_engine == "browser" else ""
+            def _cache_page(page) -> None:
+                cache.store_page(page)
+
+            _client_build_started = _bench.now()
+            engine = self._make_engine(
+                config, runtime.gate, record.excluded_urls,
+                browser_path=browser_path,
+                browser_profile_dir=self.paths.data_dir / "browser-profiles" / task_id,
+            )
+            _bench.record("pre.client_build", _bench.now() - _client_build_started)
+            _bench.record("task.pre_crawl", _bench.now() - _task_started)
+            _crawl_started = _bench.now()
+            try:
+                result = await engine.run(
+                    config,
+                    cancel_token=runtime.token,
+                    on_event=on_event,
+                    cached_pages=resume_pages,
+                    on_page=_cache_page,
+                )
+            finally:
+                _bench.record("page.crawl", _bench.now() - _crawl_started)
+            _after_crawl_started = _bench.now()
             if self._runtime_cancelled(runtime):
                 raise _TaskStopped()
+            _bench.set_counter("pages.fetched", result.stats.pages_fetched)
+            _bench.set_counter("pages.failed", result.stats.pages_failed)
+            _bench.set_counter("pages.skipped", result.stats.pages_skipped)
+            _bench.set_counter("pages.retries", result.stats.retries)
+            _bench.set_counter("pages.requests", result.stats.requests_started)
+            if not result.pages:
+                detail = ""
+                failures = getattr(result, "failures", ())
+                if failures:
+                    first = failures[0]
+                    detail = f" {getattr(first.reason, 'value', first.reason)} {getattr(first, 'message', '')}"
+                raise ServiceError(f"crawl produced no HTML pages ({result.stop_reason.value}){detail}")
+            if record.archive_mode == "mirror":
+                await self._run_mirror_task(
+                    task_id, runtime, record, config, list(result.pages), cache, preloaded_assets,
+                    download_allowed=True, link_reports=tuple(getattr(result, "link_reports", ())),
+                )
+                return
+            reports = tuple(dict(item) for item in getattr(result, "link_reports", ()) or ())
+            if reports:
+                aggregate = {
+                    key: sum(int(item.get(key, 0) or 0) for item in reports)
+                    for key in ("found", "accepted", "out_of_scope", "out_of_domain", "out_of_prefix", "depth_limited", "duplicate", "excluded", "robots_blocked", "max_pages_limited", "static_resource")
+                }
+                samples = _aggregate_link_samples(reports)
+                self._mutate(task_id, link_reports=reports, link_samples=samples)
+                self._log(task_id, f"范围确认：effective_path_prefix={record.path_prefix or '自动推断'}；最大深度={config.max_depth}；页数上限={config.max_pages}；out_of_domain={aggregate.get('out_of_domain', 0)}；out_of_prefix={aggregate.get('out_of_prefix', 0)}")
+                for _sample_key, _sample_label in (("out_of_domain", "外域"), ("out_of_prefix", "越前缀"), ("depth_limited", "超深度"), ("max_pages_limited", "超页数"), ("static_resource", "静态资源")):
+                    if samples.get(_sample_key):
+                        self._log(task_id, f"{_sample_label}样本（最多20）：" + " | ".join(samples[_sample_key]))
+                for item in reports[:24]:
+                    self._log(task_id, f"链接报告 {item.get('url')}：发现 {item.get('found', 0)}，纳入 {item.get('accepted', 0)}，超深度 {item.get('depth_limited', 0)}，外域 {item.get('out_of_scope', 0)}，已访问 {item.get('duplicate', 0)}，robots {item.get('robots_blocked', 0)}，静态资源 {item.get('static_resource', 0)}，页数上限 {item.get('max_pages_limited', 0)}，排除 {item.get('excluded', 0)}")
+            _bench.record("task.between_crawl_assets", _bench.now() - _after_crawl_started)
+            _assets_block_started = _bench.now()
+            # HTML in either output mode may carry bundled same-origin images.
+            # Complete mode also keeps same-origin styles; reader mode skips CSS.
+            if record.content_format == "html":
+                _collector_init_started = _bench.now()
+                collector = AssetCollector(
+                    config,
+                    allow_loopback_for_tests=self._allow_loopback,
+                    resolver=self._resolver,
+                    gate=runtime.gate,
+                    cancelled=lambda: self._runtime_cancelled(runtime),
+                    excluded_urls=record.excluded_urls,
+                    include_styles=record.preserve_style,
+                    keep_images=record.keep_images,
+                    keep_fonts=record.keep_fonts,
+                    preloaded_assets=preloaded_assets,
+                    on_asset=lambda url, archive_path, kind, data, content_type="": cache.store_asset(url, archive_path, kind, data, content_type=content_type),
+                    on_asset_failed=lambda url, kind, message: cache.mark_failed(url, kind, message),
+                )
+                _bench.record("asset.collector_init", _bench.now() - _collector_init_started)
+                _pre_collect_state_started = _bench.now()
+                self._mutate(task_id, phase="assets", current=0, total=0, current_url="")
+                _bench.record("asset.pre_collect_state", _bench.now() - _pre_collect_state_started)
+                try:
+                    with _bench.timer("asset.collect"):
+                        bundle = await collector.collect(result.pages)
+                except AssetCollectionCancelled as exc:
+                    raise _TaskStopped() from exc
+                _post_collect_started = _bench.now()
+                _bench.set_counter("assets.downloaded", len(bundle.downloaded))
+                _bench.set_counter("assets.skipped", len(bundle.skipped))
+                _bench.set_counter("assets.failed", len(bundle.failed))
+                _bench.set_counter("assets.files", len(bundle.files))
+                _bench.set_counter("assets.bytes", sum(len(value) for value in bundle.files.values()))
+                for warning in bundle.warnings[:40]:
+                    self._log(task_id, warning)
+                self._log(task_id, f"同源资源 {len(bundle.files)} 个，共 {sum(len(value) for value in bundle.files.values())} 字节")
+                self._log(
+                    task_id,
+                    f"资源结果：成功 {len(bundle.downloaded)}，跳过 {len(bundle.skipped)}，失败 {len(bundle.failed)}（软上限仅告警，不拦任务）",
+                )
+                for label, items in (("跳过", bundle.skipped), ("失败", bundle.failed)):
+                    if items:
+                        self._log(task_id, f"{label}清单（{len(items)}）：" + " | ".join(str(item) for item in items[:80])[:1800])
+                cache.record_asset_results(bundle.downloaded, bundle.skipped, bundle.failed)
+                cache.record_page_styles(bundle.page_styles)
+                self._mutate(
+                    task_id,
+                    asset_downloaded=tuple(bundle.downloaded),
+                    asset_skipped=tuple(bundle.skipped),
+                    asset_failed=tuple(bundle.failed),
+                    cache_ready=cache.has_pages(),
+                )
+                _bench.record("asset.post_collect", _bench.now() - _post_collect_started)
+                if self._runtime_cancelled(runtime):
+                    raise _TaskStopped()
+            else:
+                self._mutate(task_id, cache_ready=cache.has_pages())
+            _bench.record("task.assets_block", _bench.now() - _assets_block_started)
         plan = build_archive_plan(result.pages, start_url=config.start_url)
         cleaner = PageCleaner()
         cleaned = []
         total_pages = len(result.pages)
+        _bench.set_counter("clean.pages", total_pages)
         self._mutate(task_id, phase="clean", current=0, total=total_pages)
+        _clean_started = _bench.now()
         for index, raw_page in enumerate(result.pages, start=1):
             await self._wait_for_gate(runtime)
             if self._runtime_cancelled(runtime):
                 raise _TaskStopped()
             page_style = bundle.page_styles.get(normalize_http_url(raw_page.final_url).url) if bundle else None
-            cleaned.append(
-                cleaner.clean(
-                    raw_page,
-                    archive_path=plan.link_paths[raw_page.final_url],
-                    archive_paths=plan.link_paths,
-                    preserve_style=record.preserve_style,
-                    asset_map=bundle.url_to_path if bundle else None,
-                    stylesheets=page_style.stylesheets if page_style else (),
+            with _bench.timer("clean.item"):
+                cleaned.append(
+                    cleaner.clean(
+                        raw_page,
+                        archive_path=plan.link_paths[raw_page.final_url],
+                        archive_paths=plan.link_paths,
+                        preserve_style=record.preserve_style,
+                        asset_map=bundle.url_to_path if bundle else None,
+                        stylesheets=page_style.stylesheets if page_style else (),
+                    )
                 )
-            )
             self._mutate(
                 task_id, current=index, total=total_pages, phase="clean", current_url=raw_page.final_url
             )
+        _bench.record("clean.total", _bench.now() - _clean_started)
         await self._wait_for_gate(runtime)
         if self._runtime_cancelled(runtime):
             raise _TaskStopped()
@@ -1394,20 +1861,27 @@ class TaskManager:
         settings = self.settings
         exporter = ArchiveExporter(output_root=Path(record.output_dir))
         actual_format = record.content_format
+        _export_started = _bench.now()
         try:
             export_result = exporter.export(
                 plan,
                 cleaned,
                 format=ExportFormat(record.container),
-                output_name=record.output_name or None,
+                output_name=None if runtime.repackage else (record.output_name or None),
                 locale=settings.language,
                 unicode_name=True,
                 assets=bundle.files if bundle is not None else None,
                 content_format=actual_format,
+                preserve_staging_on_error=actual_format == "html",
             )
         except Exception as exc:
             if actual_format == "html":
-                raise
+                staging = getattr(exc, "staging_path", "")
+                if staging:
+                    self._mutate(task_id, staging_path=staging)
+                detail = f"{type(exc).__name__}: {exc}"
+                self._log(task_id, f"本地打包失败：{detail}；暂存保留：{staging or '(未创建/已清理)'}"[:1500])
+                raise ServiceError(f"packaging_failed: {detail}") from exc
             self._log(
                 task_id,
                 f"{actual_format} 转换/导出失败，保留 HTML 并继续：{type(exc).__name__}: {exc}"[:500],
@@ -1418,12 +1892,14 @@ class TaskManager:
                 plan,
                 cleaned,
                 format=ExportFormat(record.container),
-                output_name=record.output_name or None,
+                output_name=None if runtime.repackage else (record.output_name or None),
                 locale=settings.language,
                 unicode_name=True,
                 assets=None,
                 content_format="html",
+                preserve_staging_on_error=True,
             )
+        _bench.record("export.total", _bench.now() - _export_started)
         def _remove_cancelled_output() -> None:
             try:
                 if export_result.path.is_dir():
@@ -1439,6 +1915,7 @@ class TaskManager:
         from archiver.exporting.hashing import HashingCancelled, hash_output_detailed
 
         self._mutate(task_id, phase="hash", current=0, total=1, current_url="")
+        _hash_started = _bench.now()
         try:
             sha256_hex, file_hashes = hash_output_detailed(
                 export_result.path,
@@ -1447,6 +1924,7 @@ class TaskManager:
                 ),
                 cancelled=lambda: self._runtime_cancelled(runtime),
             )
+            _bench.record("hash.total", _bench.now() - _hash_started)
         except HashingCancelled as exc:
             _remove_cancelled_output()
             raise _TaskStopped() from exc
@@ -1454,6 +1932,7 @@ class TaskManager:
             _remove_cancelled_output()
             raise _TaskStopped()
         expected = record.expected_sha256.strip().lower()
+        _bench.set_counter("hash.files", len(file_hashes))
         hash_match = (sha256_hex.lower() == expected) if expected else None
         file_list = tuple((name, size) for name, size, _digest in file_hashes)
         if export_result.path.is_file():
@@ -1477,11 +1956,14 @@ class TaskManager:
             file_hashes=file_hashes,
             current_url="",
             error_code="",
+            staging_path="",
         )
         self._log(task_id, f"完成，输出 {export_result.path}，共 {export_result.page_count} 页，SHA-256 {sha256_hex}")
         self._log(task_id, f"已记录 {len(file_hashes)} 个生成文件的 SHA-256，整包哈希 {sha256_hex}")
+        self._log(task_id, "哈希为本地产物指纹（本次抓取/清洗/打包所生成文件的完整性记录），不是源站官方校验值；未输入自定义预期值时无需与任何网上哈希比较。")
         if hash_match is False:
             self._log(task_id, f"SHA-256 不一致：预期 {expected}，实际 {sha256_hex}")
+        _bench.record("task.total", _bench.now() - _task_started)
 
     # ------------------------------------------------ experimental external engine
     def _run_external_task(self, task_id: str, runtime: _Runtime) -> None:
@@ -1701,13 +2183,13 @@ class TaskManager:
             if export_result.path.is_file()
             else sum(item[1] for item in file_hashes)
         )
+        self._log(
+            task_id,
+            f"外部镜像后继续清洗/打包/哈希完成：{export_result.path}，{export_result.page_count} 页，SHA-256 {sha256_hex}",
+        )
         self._mutate(
             task_id, status="completed", phase="done", current=1, total=1,
             pages=export_result.page_count, size_bytes=size_bytes, result_path=str(export_result.path),
             name=(record.name if record.output_name else export_result.archive_name), error="", error_code="",
             sha256=sha256_hex, hash_match=None, file_list=file_list, file_hashes=file_hashes, current_url="",
-        )
-        self._log(
-            task_id,
-            f"外部镜像后继续清洗/打包/哈希完成：{export_result.path}，{export_result.page_count} 页，SHA-256 {sha256_hex}",
         )

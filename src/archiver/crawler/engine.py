@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import posixpath
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager, suppress
 from typing import TypeVar
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
+
+from archiver import bench as _bench
 
 from .config import CrawlConfig
 from .links import (
@@ -60,6 +63,14 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _T = TypeVar("_T")
 EventCallback = Callable[[CrawlEvent], None]
 _MAX_RETRIES = 2
+_STATIC_LINK_EXTS = frozenset({
+    ".css", ".js", ".mjs", ".json", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif",
+    ".woff", ".woff2", ".ttf", ".eot", ".otf", ".mp4", ".webm", ".mp3", ".pdf", ".zip", ".rar", ".7z", ".gz",
+})
+
+
+def _static_link_suffix(url: str) -> bool:
+    return posixpath.splitext(urlsplit(url).path)[1].lower() in _STATIC_LINK_EXTS
 
 
 class _ResponseTooLarge(Exception):
@@ -99,6 +110,8 @@ class CrawlEngine:
         *,
         cancel_token: CancelToken | None = None,
         on_event: EventCallback | None = None,
+        cached_pages: Iterable[RawPage] = (),
+        on_page: Callable[[RawPage], None] | None = None,
     ) -> CrawlResult:
         session = _CrawlSession(
             transport=self._transport,
@@ -111,11 +124,23 @@ class CrawlEngine:
             cancel_token=cancel_token,
             on_event=on_event,
             excluded_urls=self._excluded,
+            cached_pages=cached_pages,
+            on_page=on_page,
         )
         try:
             return await session.execute()
         finally:
             await self._transport.aclose()
+
+
+def _note_link_skip(report: dict, key: str, url: str) -> None:
+    report[key] = int(report.get(key, 0)) + 1
+    if key in {"out_of_domain", "out_of_prefix"}:
+        report["out_of_scope"] = int(report.get("out_of_domain", 0)) + int(report.get("out_of_prefix", 0))
+    samples = report.setdefault("samples", {})
+    items = samples.setdefault(key, [])
+    if len(items) < 20:
+        items.append(url)
 
 
 class _CrawlSession:
@@ -132,6 +157,8 @@ class _CrawlSession:
         cancel_token: CancelToken | None,
         on_event: EventCallback | None,
         excluded_urls: Iterable[str] = (),
+        cached_pages: Iterable[RawPage] = (),
+        on_page: Callable[[RawPage], None] | None = None,
     ) -> None:
         self._transport = transport
         self._robots_parser = robots_parser
@@ -141,7 +168,7 @@ class _CrawlSession:
         self._excluded = frozenset(excluded_urls)
         self._clock = clock
         self._sleep_fn = sleep
-        minimum_interval = 0.1 if config.allow_low_interval else MIN_REQUEST_INTERVAL_SECONDS
+        minimum_interval = 0.02 if config.expert_mode else (0.05 if (config.full_mode or config.allow_low_interval) else MIN_REQUEST_INTERVAL_SECONDS)
         self._pacer = RequestPacer(
             config.request_interval_seconds,
             minimum_interval=minimum_interval,
@@ -152,6 +179,7 @@ class _CrawlSession:
             HostRateLimiter(
                 config.request_interval_seconds,
                 concurrency=config.page_concurrency,
+                max_concurrency=128 if config.expert_mode else 64,
                 minimum_interval=minimum_interval,
                 clock=clock,
                 sleep=self._sleep,
@@ -162,15 +190,22 @@ class _CrawlSession:
         self._addresses = AddressPolicy(
             resolver,
             allow_loopback_for_tests=allow_loopback_for_tests,
+            allow_private=bool(config.expert_mode),
         )
         self._scope: CrawlScope = config.scope
         self._robots = RobotsPolicy.disallow_all()
         self._upgraded_https = False
         self._robots_final_url = self._scope.robots_url
         self._stats = CrawlStats()
-        self._pages: list[RawPage] = []
+        self._cached_pages: list[RawPage] = list(cached_pages)
+        self._pages: list[RawPage] = list(self._cached_pages)
+        self._on_page = on_page
+        self._private_single_page = False
+        self._resume_queue: list[tuple[NormalizedUrl, int]] = []
+        self._resume_scheduled: set[str] = set()
         self._skipped: list[SkippedItem] = []
         self._failures: list[FailureItem] = []
+        self._link_reports: list[dict] = []
         self._stop_reason: StopReason | None = None
 
     # ------------------------------------------------------------------ control
@@ -180,7 +215,11 @@ class _CrawlSession:
             return self._result()
         try:
             seed = normalize_http_url(self._config.start_url)
-            policy = RobotsPolicy.allow_all() if self._config.ignore_robots else await self._load_robots()
+            if self._config.ignore_robots:
+                policy = RobotsPolicy.allow_all()
+            else:
+                with _bench.timer("page.robots"):
+                    policy = await self._load_robots()
             if policy is not None:
                 self._robots = policy
                 self._emit(
@@ -199,6 +238,10 @@ class _CrawlSession:
                 elif not self._scope.contains(seed):
                     self._stop_reason = StopReason.START_DISALLOWED
                 else:
+                    if self._config.expert_mode:
+                        self._private_single_page = await self._addresses.targets_non_public(seed)
+                    if self._cached_pages:
+                        self._build_resume_frontier(seed)
                     await self._run_queue(seed)
         except CrawlCancelled:
             self._stop_reason = StopReason.CANCELLED
@@ -214,6 +257,7 @@ class _CrawlSession:
             failures=tuple(self._failures),
             stop_reason=reason,
             stats=self._stats,
+            link_reports=tuple(self._link_reports),
         )
 
     def _align_seed_after_upgrade(self, seed: NormalizedUrl) -> NormalizedUrl:
@@ -229,31 +273,31 @@ class _CrawlSession:
             return upgraded
         return seed
 
-    async def _run_queue(self, seed: NormalizedUrl) -> None:
-        if self._config.page_concurrency > 1:
-            await self._run_queue_parallel(seed)
-            return
-        queue: deque[tuple[NormalizedUrl, int]] = deque([(seed, 0)])
-        scheduled: set[str] = {seed.url}
-        limit_reached = False
-        while queue:
-            if self._token is not None and self._token.is_cancelled():
-                raise CrawlCancelled
-            url, depth = queue.popleft()
-            self._stats.max_depth_reached = max(self._stats.max_depth_reached, depth)
-            fetched = await self._fetch_page(url, depth)
-            if self._stop_reason is not None:
-                break
-            if fetched is None:
+    def _build_resume_frontier(self, seed: NormalizedUrl) -> None:
+        """Discover pending links from cached pages without refetching them."""
+
+        queue: deque[tuple[NormalizedUrl, int]] = deque()
+        scheduled: set[str] = set()
+        for page in self._cached_pages:
+            scheduled.add(page.final_url)
+            scheduled.add(page.requested_url)
+        if seed.url not in scheduled:
+            scheduled.add(seed.url)
+            queue.append((seed, 0))
+        for page in sorted(self._cached_pages, key=lambda item: (item.depth, item.final_url)):
+            if self._private_single_page:
                 continue
-            page, decoded = fetched
-            links = extract_links(decoded.text, page.final_url)
+            try:
+                decoded = decode_html(page.body, f"{page.content_type}; charset={page.charset}")
+                links = extract_links(decoded.text, page.final_url)
+            except Exception:
+                continue
             self._stats.links_seen += len(links)
-            child_depth = depth + 1
+            child_depth = page.depth + 1
             for link in links:
                 try:
                     candidate = normalize_http_url(link)
-                except UrlPolicyError:
+                except (UrlPolicyError, ValueError):
                     continue
                 if not self._scope.contains(candidate):
                     self._stats.links_out_of_scope += 1
@@ -271,10 +315,90 @@ class _CrawlSession:
                     self._stats.links_robots_blocked += 1
                     continue
                 if len(scheduled) >= self._config.max_pages:
-                    limit_reached = True
                     continue
                 scheduled.add(candidate.url)
                 queue.append((candidate, child_depth))
+        self._resume_queue = list(queue)
+        self._resume_scheduled = scheduled
+
+    async def _run_queue(self, seed: NormalizedUrl) -> None:
+        if self._config.page_concurrency > 1:
+            await self._run_queue_parallel(seed)
+            return
+        queue: deque[tuple[NormalizedUrl, int]] = deque(self._resume_queue) if self._cached_pages else deque([(seed, 0)])
+        scheduled: set[str] = set(self._resume_scheduled) if self._cached_pages else {seed.url}
+        limit_reached = False
+        while queue:
+            if self._token is not None and self._token.is_cancelled():
+                raise CrawlCancelled
+            url, depth = queue.popleft()
+            self._stats.max_depth_reached = max(self._stats.max_depth_reached, depth)
+            with _bench.timer("page.item"):
+                fetched = await self._fetch_page(url, depth)
+            if self._stop_reason is not None:
+                break
+            if fetched is None:
+                continue
+            page, decoded = fetched
+            try:
+                with _bench.timer("page.parse"):
+                    links = extract_links(decoded.text, page.final_url)
+            except Exception:
+                links = ()
+            self._stats.links_seen += len(links)
+            report = {
+                "url": page.final_url, "depth": depth, "found": len(links), "accepted": 0,
+                "out_of_scope": 0, "out_of_domain": 0, "out_of_prefix": 0, "depth_limited": 0, "duplicate": 0, "excluded": 0,
+                "robots_blocked": 0, "max_pages_limited": 0, "static_resource": 0,
+                "samples": {"out_of_domain": [], "out_of_prefix": [], "depth_limited": [], "max_pages_limited": [], "static_resource": []},
+                }
+            if self._private_single_page:
+                report["private_single_page"] = len(links)
+                self._link_reports.append(report)
+                continue
+            child_depth = depth + 1
+            for link in links:
+                try:
+                    candidate = normalize_http_url(link)
+                except (UrlPolicyError, ValueError):
+                    continue
+                if candidate.origin != self._scope.origin:
+                    self._stats.links_out_of_scope += 1
+                    self._stats.links_out_of_domain += 1
+                    _note_link_skip(report, "out_of_domain", candidate.url)
+                    continue
+                if not self._scope.contains(candidate):
+                    self._stats.links_out_of_scope += 1
+                    self._stats.links_out_of_prefix += 1
+                    _note_link_skip(report, "out_of_prefix", candidate.url)
+                    continue
+                if self._config.mirror_mode and _static_link_suffix(candidate.url):
+                    _note_link_skip(report, "static_resource", candidate.url)
+                    continue
+                if child_depth > self._config.max_depth:
+                    self._stats.links_depth_limited += 1
+                    _note_link_skip(report, "depth_limited", candidate.url)
+                    continue
+                if candidate.url in scheduled:
+                    self._stats.links_duplicate += 1
+                    report["duplicate"] += 1
+                    continue
+                if candidate.url in self._excluded:
+                    self._stats.links_excluded += 1
+                    report["excluded"] += 1
+                    continue
+                if not self._robots.allows(candidate.url):
+                    self._stats.links_robots_blocked += 1
+                    report["robots_blocked"] += 1
+                    continue
+                if len(scheduled) >= self._config.max_pages:
+                    limit_reached = True
+                    _note_link_skip(report, "max_pages_limited", candidate.url)
+                    continue
+                scheduled.add(candidate.url)
+                report["accepted"] += 1
+                queue.append((candidate, child_depth))
+            self._link_reports.append(report)
         if self._stop_reason is not None:
             return
         if self._token is not None and self._token.is_cancelled():
@@ -284,8 +408,8 @@ class _CrawlSession:
     async def _run_queue_parallel(self, seed: NormalizedUrl) -> None:
         """Bounded page-concurrency BFS; aggregate host rate is limited by HostRateLimiter."""
 
-        queue: deque[tuple[NormalizedUrl, int]] = deque([(seed, 0)])
-        scheduled: set[str] = {seed.url}
+        queue: deque[tuple[NormalizedUrl, int]] = deque(self._resume_queue) if self._cached_pages else deque([(seed, 0)])
+        scheduled: set[str] = set(self._resume_scheduled) if self._cached_pages else {seed.url}
         condition = asyncio.Condition()
         active = 0
         limit_reached = False
@@ -315,40 +439,72 @@ class _CrawlSession:
                     self._stats.max_depth_reached = max(
                         self._stats.max_depth_reached, depth
                     )
-                    fetched = await self._fetch_page(url, depth)
+                    with _bench.timer("page.item"):
+                        fetched = await self._fetch_page(url, depth)
                     if fetched is None:
                         continue
                     page, decoded = fetched
-                    links = extract_links(decoded.text, page.final_url)
+                    try:
+                        with _bench.timer("page.parse"):
+                            links = extract_links(decoded.text, page.final_url)
+                    except Exception:
+                        links = ()
                     self._stats.links_seen += len(links)
+                    report = {
+                        "url": page.final_url, "depth": depth, "found": len(links), "accepted": 0,
+                        "out_of_scope": 0, "out_of_domain": 0, "out_of_prefix": 0, "depth_limited": 0, "duplicate": 0, "excluded": 0,
+                        "robots_blocked": 0, "max_pages_limited": 0, "static_resource": 0,
+                    "samples": {"out_of_domain": [], "out_of_prefix": [], "depth_limited": [], "max_pages_limited": [], "static_resource": []},
+                    }
+                    if self._private_single_page:
+                        report["private_single_page"] = len(links)
+                        self._link_reports.append(report)
+                        continue
                     child_depth = depth + 1
                     for link in links:
                         try:
                             candidate = normalize_http_url(link)
-                        except UrlPolicyError:
+                        except (UrlPolicyError, ValueError):
+                            continue
+                        if candidate.origin != self._scope.origin:
+                            self._stats.links_out_of_scope += 1
+                            self._stats.links_out_of_domain += 1
+                            _note_link_skip(report, "out_of_domain", candidate.url)
                             continue
                         if not self._scope.contains(candidate):
                             self._stats.links_out_of_scope += 1
+                            self._stats.links_out_of_prefix += 1
+                            _note_link_skip(report, "out_of_prefix", candidate.url)
+                            continue
+                        if self._config.mirror_mode and _static_link_suffix(candidate.url):
+                            _note_link_skip(report, "static_resource", candidate.url)
                             continue
                         if child_depth > self._config.max_depth:
                             self._stats.links_depth_limited += 1
+                            _note_link_skip(report, "depth_limited", candidate.url)
                             continue
                         if candidate.url in scheduled:
                             self._stats.links_duplicate += 1
+                            report["duplicate"] += 1
                             continue
                         if candidate.url in self._excluded:
                             self._stats.links_excluded += 1
+                            report["excluded"] += 1
                             continue
                         if not self._robots.allows(candidate.url):
                             self._stats.links_robots_blocked += 1
+                            report["robots_blocked"] += 1
                             continue
                         if len(scheduled) >= self._config.max_pages:
                             limit_reached = True
+                            _note_link_skip(report, "max_pages_limited", candidate.url)
                             continue
                         scheduled.add(candidate.url)
+                        report["accepted"] += 1
                         async with condition:
                             queue.append((candidate, child_depth))
                             condition.notify_all()
+                    self._link_reports.append(report)
                 finally:
                     async with condition:
                         active -= 1
@@ -402,7 +558,7 @@ class _CrawlSession:
                             target = normalize_http_url(
                                 urljoin(current.url, location.strip())
                             )
-                        except UrlPolicyError:
+                        except (UrlPolicyError, ValueError):
                             self._stop_reason = StopReason.ROBOTS_UNAVAILABLE
                             return None
                         if target.url in visited or redirects >= self._config.max_redirects:
@@ -573,7 +729,8 @@ class _CrawlSession:
                             response,
                             self._config.max_response_bytes,
                         )
-                        decoded = decode_html(body, content_type_header)
+                        with _bench.timer("page.parse"):
+                            decoded = decode_html(body, content_type_header)
                         page = RawPage(
                             requested_url=requested.url,
                             final_url=current.url,
@@ -584,6 +741,8 @@ class _CrawlSession:
                             body=body,
                         )
                         self._pages.append(page)
+                        if self._on_page is not None:
+                            self._on_page(page)
                         self._stats.pages_fetched += 1
                         self._emit(
                             EventKind.PAGE_FETCHED,
@@ -704,6 +863,8 @@ class _CrawlSession:
         *,
         accept: str,
     ) -> AsyncIterator[HttpResponse]:
+        kind = "page" if accept == _ACCEPT_HTML else "robots"
+        _wait_started = _bench.now()
         await self._await(self._addresses.validate(url))
         if self._limiter is not None:
             await self._await(self._limiter.acquire())
@@ -712,9 +873,11 @@ class _CrawlSession:
             if wait_seconds > 0:
                 self._emit(EventKind.RATE_LIMIT_WAIT, url.url, detail=f"{wait_seconds:.1f}")
             await self._await(self._pacer.acquire())
+        _bench.record(f"{kind}.wait", _bench.now() - _wait_started)
         self._stats.requests_started += 1
         manager = None
         response: HttpResponse | None = None
+        _http_started = _bench.now()
         try:
             manager = self._transport.stream(
                 "GET",
@@ -735,6 +898,7 @@ class _CrawlSession:
                     self._limiter.release()
                 else:
                     self._pacer.release()
+                _bench.record(f"{kind}.http", _bench.now() - _http_started)
 
     # ---------------------------------------------------------- cancellation
     async def _sleep(self, delay: float) -> None:

@@ -48,7 +48,7 @@ def _source_stage(root: Path, version_text: str) -> Path:
     source = root / "stage"
     files = {
         "StaticSiteArchiver.exe": b"NEW-EXE",
-        "VERSION.txt": b"StaticSiteArchiver 0.7.0\n",
+        "VERSION.txt": b"StaticSiteArchiver 0.9.1\n",
         "README.md": f"new readme {version_text}".encode(),
         "使用说明.txt": "new".encode("utf-8"),
         "DISCLAIMER.md": b"new disclaimer",
@@ -68,7 +68,7 @@ def _source_stage(root: Path, version_text: str) -> Path:
 
 def test_transactional_update_replaces_product_protects_data_and_cleans_residue(tmp_path: Path) -> None:
     source = _source_stage(tmp_path, "v1")
-    target = tmp_path / "StaticSiteArchiver-v0.7.0-Test"
+    target = tmp_path / "StaticSiteArchiver-v0.9.0-Test"
     target.mkdir()
     (target / "StaticSiteArchiver.exe").write_bytes(b"OLD-EXE")
     (target / "old-app-file.txt").parent.mkdir(exist_ok=True)
@@ -104,7 +104,7 @@ def test_invalid_source_aborts_before_touching_target(tmp_path: Path) -> None:
     source = tmp_path / "bad-stage"
     source.mkdir()
     (source / "StaticSiteArchiver.exe").write_bytes(b"NEW")
-    target = tmp_path / "StaticSiteArchiver-v0.7.0-Test"
+    target = tmp_path / "StaticSiteArchiver-v0.9.0-Test"
     target.mkdir()
     (target / "data").mkdir()
     (target / "data" / "settings.json").write_text("keep", encoding="utf-8")

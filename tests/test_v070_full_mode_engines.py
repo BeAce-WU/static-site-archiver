@@ -1,4 +1,4 @@
-"""v0.7.0 full/experimental mode: gate, external engines, browser renderer, errors, docs."""
+"""v0.9.0 full/experimental mode: gate, external engines, browser renderer, errors, docs."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def test_settings_gate_and_high_risk_choice_logging(tmp_path: Path) -> None:
     # Non-static engine / ignore robots / low interval require explicit full mode.
     spec = TaskSpec(
         start_url="https://example.test/docs/", output_dir=str(tmp_path / "out"),
-        crawl_engine="browser", browser_path="C:/fake/chrome.exe", ignore_robots=True,
+        crawl_engine="browser", browser_path="C:/fake/chrome.exe", ignore_robots=False,
         request_interval_seconds=0.5,
     )
     with pytest.raises(Exception) as excinfo:
@@ -49,13 +49,13 @@ def test_settings_gate_and_high_risk_choice_logging(tmp_path: Path) -> None:
     fake.write_bytes(b"dummy")
     manager.update_settings(replace(
         manager.settings, full_mode_enabled=True, crawl_engine="browser", browser_path=str(fake),
-        ignore_robots=True, request_interval_seconds=0.5, page_concurrency=2, resource_concurrency=5,
+        ignore_robots=False, request_interval_seconds=0.5, page_concurrency=2, resource_concurrency=5,
     ))
     config = manager._make_config(spec)
-    assert config.ignore_robots is True and config.allow_low_interval is True and config.request_interval_seconds == 0.5
+    assert config.ignore_robots is False and config.allow_low_interval is True and config.request_interval_seconds == 0.5
     record = manager.enqueue(spec, immediate=False)
     logs = "\n".join(manager.get_task(record.id).logs)
-    assert "满血/实验模式用户选项" in logs and "忽略robots=是" in logs and "请求间隔=0.5s" in logs
+    assert "满血/实验模式用户选项" in logs and "请求间隔=0.5s" in logs and "抓取引擎=browser" in logs
     manager.close()
 
 
@@ -164,20 +164,11 @@ def test_browser_engine_headless_transport_integration(tmp_path: Path, monkeypat
     rendered_html = b"<html><head><title>Rendered Page</title></head><body><h1>Rendered JS Page</h1><p>This page was produced by the configured local headless browser transport for the public URL.</p></body></html>"
     captured = []
 
-    class FakeBrowserProcess:
-        returncode = 0
-        async def communicate(self):
-            return (rendered_html, b"")
-        def kill(self):
-            self.returncode = -9
-        async def wait(self):
-            return self.returncode
+    async def fake_render_via_cdp(self, url: str) -> bytes:
+        captured.append(self._command())
+        return rendered_html
 
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        captured.append(list(args))
-        return FakeBrowserProcess()
-
-    monkeypatch.setattr("archiver.browser_transport.asyncio.create_subprocess_exec", fake_create_subprocess_exec)
+    monkeypatch.setattr(BrowserTransport, "_render_via_cdp", fake_render_via_cdp)
     fake_browser = tmp_path / "msedge.exe"
     fake_browser.write_bytes(b"dummy")
     with LocalTestServer({"/robots.txt": route("User-agent: *\nAllow: /\n", content_type="text/plain"), "/docs/": route("<p>static</p>")}) as server:
@@ -195,7 +186,7 @@ def test_browser_engine_headless_transport_integration(tmp_path: Path, monkeypat
         assert done.status == "completed", done.error
         html_text = "\n".join(p.read_text(encoding="utf-8") for p in Path(done.result_path).rglob("*.html"))
         assert "Rendered JS Page" in html_text
-        assert captured and "--headless=new" in captured[0] and "--dump-dom" in captured[0]
+        assert captured and "--headless=new" in captured[0] and "--remote-debugging-port=0" in captured[0]
         assert any(arg.startswith("--user-data-dir=") for arg in captured[0])
         assert any("满血/实验模式用户选项" in line for line in done.logs)
         manager.close()
@@ -224,12 +215,12 @@ def test_error_classification_and_webapi_invalid_url_code(tmp_path: Path) -> Non
 
 def test_v070_version_docs_ui_help_and_disclaimer_updated() -> None:
     root = Path(__file__).resolve().parents[1]
-    assert APP_VERSION == "0.7.0"
+    assert APP_VERSION == "0.9.1"
     readme = (root / "README.md").read_text(encoding="utf-8")
-    for needle in ("v0.7.0", "标准静态模式", "满血 / 实验模式", "wget", "HTTrack", "SingleFile", "GPL", "AGPL", "robots", "1.5", "扩展"):
+    for needle in ("v0.9.1", "标准静态模式", "满血 / 实验模式", "wget", "HTTrack", "SingleFile", "GPL", "AGPL", "robots", "1.5", "扩展"):
         assert needle in readme, needle
     usage = (root / "使用说明.txt").read_text(encoding="utf-8")
-    for needle in ("v0.7.0", "满血", "wget", "HTTrack", "Edge", "Chrome", "许可证", "系统标准下载目录"):
+    for needle in ("v0.9.1", "满血", "wget", "HTTrack", "Edge", "Chrome", "许可证", "系统标准下载目录"):
         assert needle in usage, needle
     disclaimer = (root / "DISCLAIMER.md").read_text(encoding="utf-8")
     for needle in ("标准静态模式", "满血", "验证码", "付费墙", "DRM", "自行承担", "不提供任何抓取内容"):

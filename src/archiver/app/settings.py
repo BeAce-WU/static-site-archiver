@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 APP_NAME = "StaticSiteArchiver"
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.9.1"
 _LANGUAGES = {"zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "fr-FR", "de-DE", "es-ES", "ru-RU"}
 _FORMATS = {"zip", "folder"}
 _THEMES = {"default", "light", "dark", "starry"}
@@ -44,7 +44,7 @@ class AppPaths:
 @dataclass(frozen=True, slots=True)
 class Settings:
     language: str = "zh-CN"
-    max_depth: int = 2
+    max_depth: int = 32
     max_pages: int = 100
     request_interval_seconds: float = 1.5
     page_concurrency: int = 1
@@ -68,6 +68,7 @@ class Settings:
     reduce_motion: bool = False
     auto_scan_after_add: bool = False
     full_mode_enabled: bool = False
+    expert_mode_enabled: bool = False
     crawl_engine: str = "static"
     external_engine: str = "wget"
     external_engine_path: str = ""
@@ -80,16 +81,29 @@ class Settings:
     def validated(self) -> Settings:
         if self.language not in _LANGUAGES:
             raise SettingsError("language must be zh-CN or en-US")
-        if isinstance(self.max_depth, bool) or not isinstance(self.max_depth, int) or not 0 <= self.max_depth <= 32:
-            raise SettingsError("max_depth must be an integer from 0 to 32")
-        if isinstance(self.max_pages, bool) or not isinstance(self.max_pages, int) or not 1 <= self.max_pages <= 100_000:
-            raise SettingsError("max_pages must be an integer from 1 to 100000")
+        if not isinstance(self.full_mode_enabled, bool) or not isinstance(self.expert_mode_enabled, bool):
+            raise SettingsError("full_mode_enabled and expert_mode_enabled must be booleans")
+        if self.expert_mode_enabled and not self.full_mode_enabled:
+            raise SettingsError("expert_mode_requires_full_mode")
+        if self.expert_mode_enabled:
+            max_depth_limit, max_pages_limit = 512, 2_000_000
+            page_concurrency_limit, resource_concurrency_limit = 64, 128
+            minimum_interval = 0.02
+        elif self.full_mode_enabled:
+            max_depth_limit, max_pages_limit = 256, 1_000_000
+            page_concurrency_limit, resource_concurrency_limit = 32, 64
+            minimum_interval = 0.05
+        else:
+            max_depth_limit, max_pages_limit = 32, 100_000
+            page_concurrency_limit, resource_concurrency_limit = 8, 16
+            minimum_interval = 1.5
+        if isinstance(self.max_depth, bool) or not isinstance(self.max_depth, int) or not 0 <= self.max_depth <= max_depth_limit:
+            raise SettingsError(f"max_depth must be an integer from 0 to {max_depth_limit}")
+        if isinstance(self.max_pages, bool) or not isinstance(self.max_pages, int) or not 1 <= self.max_pages <= max_pages_limit:
+            raise SettingsError(f"max_pages must be an integer from 1 to {max_pages_limit}")
         if isinstance(self.request_interval_seconds, bool) or not isinstance(self.request_interval_seconds, (int, float)):
             raise SettingsError("interval must be a number")
         interval = float(self.request_interval_seconds)
-        if not isinstance(self.full_mode_enabled, bool):
-            raise SettingsError("full_mode_enabled must be a boolean")
-        minimum_interval = 0.1 if self.full_mode_enabled else 1.5
         if not minimum_interval <= interval <= 3600:
             raise SettingsError(f"interval must be between {minimum_interval} and 3600 seconds")
         if self.crawl_engine not in {"static", "external", "browser"}:
@@ -103,10 +117,10 @@ class Settings:
                 raise SettingsError(f"{name} must be a path string")
         if not all(isinstance(value, bool) for value in (self.ignore_robots, self.keep_images, self.keep_fonts)):
             raise SettingsError("full mode safety options must be booleans")
-        if isinstance(self.page_concurrency, bool) or not isinstance(self.page_concurrency, int) or not 1 <= self.page_concurrency <= 8:
-            raise SettingsError("page_concurrency must be an integer from 1 to 8")
-        if isinstance(self.resource_concurrency, bool) or not isinstance(self.resource_concurrency, int) or not 1 <= self.resource_concurrency <= 16:
-            raise SettingsError("resource_concurrency must be an integer from 1 to 16")
+        if isinstance(self.page_concurrency, bool) or not isinstance(self.page_concurrency, int) or not 1 <= self.page_concurrency <= page_concurrency_limit:
+            raise SettingsError(f"page_concurrency must be an integer from 1 to {page_concurrency_limit}")
+        if isinstance(self.resource_concurrency, bool) or not isinstance(self.resource_concurrency, int) or not 1 <= self.resource_concurrency <= resource_concurrency_limit:
+            raise SettingsError(f"resource_concurrency must be an integer from 1 to {resource_concurrency_limit}")
         if self.output_format not in _FORMATS:
             raise SettingsError("output_format must be zip or folder")
         if not isinstance(self.browser_integration, bool):
@@ -152,7 +166,7 @@ class Settings:
             output_subdir=subdir,
             pairing_token=token,
             crawl_engine=self.crawl_engine if self.full_mode_enabled else "static",
-            ignore_robots=self.ignore_robots if self.full_mode_enabled else False,
+            ignore_robots=self.ignore_robots if self.expert_mode_enabled else False,
             external_engine_path=self.external_engine_path.strip(),
             browser_path=self.browser_path.strip(),
         )

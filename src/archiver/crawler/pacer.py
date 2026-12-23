@@ -177,14 +177,15 @@ class HostRateLimiter:
         interval_seconds: float,
         *,
         concurrency: int = 1,
+        max_concurrency: int = 16,
         minimum_interval: float = MIN_REQUEST_INTERVAL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._minimum = minimum_interval
         self._interval = validate_interval(interval_seconds, minimum=minimum_interval)
-        if isinstance(concurrency, bool) or not isinstance(concurrency, int) or not 1 <= concurrency <= 16:
-            raise ValueError("concurrency must be an integer from 1 to 16")
+        if isinstance(concurrency, bool) or not isinstance(concurrency, int) or not 1 <= concurrency <= max_concurrency:
+            raise ValueError(f"concurrency must be an integer from 1 to {max_concurrency}")
         self._concurrency = concurrency
         self._clock = clock
         self._sleep = sleep

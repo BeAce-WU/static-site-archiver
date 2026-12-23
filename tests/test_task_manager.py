@@ -174,7 +174,7 @@ def test_extension_api_uses_task_queue_and_default_output_directory(tmp_path: Pa
         base = f"http://127.0.0.1:{api.port}"
         token = manager.settings.pairing_token
         status, health = _request(base, "/api/v1/health", token=token)
-        assert status == 200 and health["version"] == "0.7.0"
+        assert status == 200 and health["version"] == "0.9.1"
         routes = {"/robots.txt": _site()["/robots.txt"], "/docs/": _site()["/docs/"]}
         with LocalTestServer(routes) as server:
             status, payload = _request(base, "/api/v1/prescan", token=token, method="POST", payload={"url": server.url("/docs/")})

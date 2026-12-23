@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import posixpath
+import shutil
 import zipfile
 from pathlib import Path
+
+from archiver import bench as _bench
+from archiver.fs_utils import long_path
 
 from .models import ExportError
 
@@ -46,9 +50,15 @@ def write_verified_zip(
     normalized = [_validate_member(name) for name in members]
     if len(set(normalized)) != len(normalized):
         raise ExportError("duplicate ZIP member names")
+    if _bench.active():
+        stored_count = sum(1 for name in normalized if _compression_for(name) == zipfile.ZIP_STORED)
+        _bench.set_counter("zip.members", len(normalized))
+        _bench.set_counter("zip.stored", stored_count)
+        _bench.set_counter("zip.deflated", len(normalized) - stored_count)
     root = source_root.resolve()
+    _write_started = _bench.now()
     with zipfile.ZipFile(
-        destination,
+        long_path(destination),
         "w",
         compression=zipfile.ZIP_DEFLATED,
         compresslevel=1,
@@ -62,14 +72,14 @@ def write_verified_zip(
             info.compress_type = compression
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            archive.writestr(
-                info,
-                file_path.read_bytes(),
-                compress_type=compression,
-                compresslevel=None if compression == zipfile.ZIP_STORED else 1,
-            )
+            # Stream one member at a time instead of loading a whole big asset
+            # into memory. ZIP_STORED is used for already-compressed resources.
+            with long_path(file_path).open("rb") as source, archive.open(info, "w") as target:
+                shutil.copyfileobj(source, target, length=1024 * 1024)
+    _bench.record("zip.write", _bench.now() - _write_started)
 
-    with zipfile.ZipFile(destination, "r") as archive:
+    _verify_started = _bench.now()
+    with zipfile.ZipFile(long_path(destination), "r") as archive:
         if archive.namelist() != normalized:
             raise ExportError("ZIP member list changed during verification")
         if archive.testzip() is not None:
@@ -78,3 +88,4 @@ def write_verified_zip(
             _validate_member(info.filename)
             if info.is_dir():
                 raise ExportError("unexpected directory member in ZIP")
+    _bench.record("zip.verify", _bench.now() - _verify_started)

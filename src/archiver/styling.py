@@ -14,6 +14,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from lxml import etree
 
+from archiver import bench as _bench
 from archiver.cleaning.encoding import decode_page
 from archiver.cleaning.extractor import _is_noise, parse_document
 from archiver.cleaning.models import ExtractionMode
@@ -39,9 +40,14 @@ from archiver.crawler.url_policy import (
 )
 
 
-MAX_ASSET_BYTES = 5 * 1024 * 1024
-MAX_ASSET_TOTAL_BYTES = 25 * 1024 * 1024
-MAX_ASSET_COUNT = 256
+# Soft guidance only: exceeding these thresholds logs a warning and continues.
+# The only hard stops are cancellation, disk exhaustion and process memory exhaustion.
+SOFT_WARN_ASSET_BYTES = 5 * 1024 * 1024
+SOFT_WARN_ASSET_TOTAL_BYTES = 25 * 1024 * 1024
+SOFT_WARN_ASSET_COUNT = 256
+MAX_ASSET_BYTES = SOFT_WARN_ASSET_BYTES
+MAX_ASSET_TOTAL_BYTES = SOFT_WARN_ASSET_TOTAL_BYTES
+MAX_ASSET_COUNT = SOFT_WARN_ASSET_COUNT
 _ALLOWED_EXTENSIONS = frozenset(
     ".png .jpg .jpeg .gif .webp .bmp .ico .avif .woff .woff2 .ttf .otf .css".split()
 )
@@ -96,6 +102,9 @@ class AssetBundle:
     url_to_path: dict[str, str] = field(default_factory=dict)
     page_styles: dict[str, PageStyleInfo] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    downloaded: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
 
 
 def _effective_base(document: etree._Element, final_url: str) -> str:
@@ -143,10 +152,17 @@ class AssetCollector:
         include_styles: bool = True,
         keep_images: bool = True,
         keep_fonts: bool = True,
+        preloaded_assets=None,
+        on_asset=None,
+        on_asset_failed=None,
     ) -> None:
         self.config = config
         self._origin = normalize_http_url(config.start_url).origin
-        self._policy = AddressPolicy(resolver, allow_loopback_for_tests=allow_loopback_for_tests)
+        self._policy = AddressPolicy(
+            resolver,
+            allow_loopback_for_tests=allow_loopback_for_tests,
+            allow_private=bool(config.expert_mode),
+        )
         if gate is None:
             gate = threading.Event()
             gate.set()
@@ -156,11 +172,14 @@ class AssetCollector:
         self._include_styles = include_styles
         self._keep_images = bool(keep_images)
         self._keep_fonts = bool(keep_fonts)
+        _transport_started = _bench.now()
         self._transport = HttpxTransport.from_config(config)
+        _bench.record("asset.transport_init", _bench.now() - _transport_started)
         self._limiter = HostRateLimiter(
             config.request_interval_seconds,
             concurrency=config.resource_concurrency,
-            minimum_interval=0.1 if config.allow_low_interval else 1.5,
+            max_concurrency=128 if config.expert_mode else 64,
+            minimum_interval=0.02 if config.expert_mode else (0.05 if (config.full_mode or config.allow_low_interval) else 1.5),
             sleep=self._cancelable_sleep,
         )
         self._max_retries = 2
@@ -170,6 +189,39 @@ class AssetCollector:
         self._url_to_path: dict[str, str] = {}
         self._total_bytes = 0
         self.warnings: list[str] = []
+        self._downloaded: list[str] = []
+        self._skipped: list[str] = []
+        self._failed: list[str] = []
+        self._warned_count = False
+        self._warned_total = False
+        self._warned_big = False
+        self._on_asset = on_asset
+        self._on_asset_failed = on_asset_failed
+        for preloaded_url, preloaded_path, preloaded_data in (preloaded_assets or ()):
+            self._files[preloaded_path] = bytes(preloaded_data)
+            self._total_bytes += len(preloaded_data)
+            if str(preloaded_url).startswith(("http://", "https://")):
+                self._url_to_path[str(preloaded_url)] = preloaded_path
+            self._downloaded.append(str(preloaded_url))
+
+    @staticmethod
+    def _asset_kind(archive_path: str, content_type: str) -> str:
+        ext = posixpath.splitext(archive_path)[1].lower()
+        if ext == ".css" or content_type.split(";", 1)[0].strip().lower() == "text/css":
+            return "styles"
+        if ext in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif"}:
+            return "images"
+        if ext in {".woff", ".woff2", ".ttf", ".otf"}:
+            return "fonts"
+        return "other"
+
+    def _notify_asset(self, url: str, archive_path: str, data: bytes, content_type: str) -> None:
+        if self._on_asset is not None:
+            self._on_asset(url, archive_path, self._asset_kind(archive_path, content_type), data, content_type)
+
+    def _notify_failed(self, url: str, kind: str, message: str) -> None:
+        if self._on_asset_failed is not None:
+            self._on_asset_failed(url, kind, message)
 
     async def _check_control(self) -> None:
         while not self._gate.is_set():
@@ -216,7 +268,7 @@ class AssetCollector:
             if not operation.done():
                 operation.cancel()
 
-    async def _fetch(self, url: str, max_bytes: int = MAX_ASSET_BYTES):
+    async def _fetch(self, url: str, max_bytes: int | None = None):
         parsed = normalize_http_url(url)
         if parsed.origin != self._origin:
             return None
@@ -228,9 +280,12 @@ class AssetCollector:
         attempt = 0
         while True:
             await self._check_control()
+            _wait_started = _bench.now()
             await self._limiter.acquire()
+            _bench.record("asset.wait", _bench.now() - _wait_started)
             retry_delay: float | None = None
             manager = None
+            _http_started = _bench.now()
             try:
                 manager = self._transport.stream(
                     "GET", parsed.url, headers={"User-Agent": CrawlConfig.USER_AGENT, "Accept": "*/*"}
@@ -241,6 +296,7 @@ class AssetCollector:
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     retry_delay = backoff_delay(attempt, retry_after)
                     attempt += 1
+                    _bench.add_counter("assets.retry_events", 1)
                     self.warnings.append(
                         f"asset rate limited ({status}); backing off {retry_delay:.1f}s: {parsed.url}"
                     )
@@ -251,8 +307,9 @@ class AssetCollector:
                 else:
                     content_type = response.headers.get("content-type", "")
                     declared = response.headers.get("content-length", "")
-                    if declared.isdigit() and int(declared) > max_bytes:
+                    if max_bytes is not None and declared.isdigit() and int(declared) > max_bytes:
                         self.warnings.append(f"asset exceeds size limit: {parsed.url}")
+                        self._skipped.append(f"{parsed.url} (size limit)")
                         return None
                     chunks: list[bytes] = []
                     size = 0
@@ -265,12 +322,15 @@ class AssetCollector:
                         if self._cancelled():
                             raise AssetCollectionCancelled()
                         size += len(chunk)
-                        if size > max_bytes:
+                        if max_bytes is not None and size > max_bytes:
                             self.warnings.append(f"asset exceeds size limit: {parsed.url}")
+                            self._skipped.append(f"{parsed.url} (size limit)")
                             return None
                         chunks.append(chunk)
                     return b"".join(chunks), content_type
             except AssetCollectionCancelled:
+                raise
+            except MemoryError:
                 raise
             except Exception as exc:
                 self.warnings.append(f"asset fetch failed: {parsed.url} ({type(exc).__name__})")
@@ -283,17 +343,22 @@ class AssetCollector:
                     pass
                 finally:
                     self._limiter.release()
+                _bench.record("asset.http", _bench.now() - _http_started)
             if retry_delay is not None:
+                _retry_started = _bench.now()
                 await self._limiter.penalize(retry_delay)
                 await self._cancelable_sleep(retry_delay)
+                _bench.record("asset.retry_wait", _bench.now() - _retry_started)
 
     async def _load_robots(self) -> None:
         if self.config.ignore_robots:
             self._robots = RobotsPolicy.allow_all()
             return
-        parser = ProtegoRobotsParser()
+        with _bench.timer("asset.parser_init"):
+            parser = ProtegoRobotsParser()
         try:
-            fetched = await self._fetch(self.config.scope.robots_url, max_bytes=2 * 1024 * 1024)
+            with _bench.timer("asset.robots"):
+                fetched = await self._fetch(self.config.scope.robots_url, max_bytes=2 * 1024 * 1024)
         except AssetCollectionCancelled:
             raise
         if fetched is None:
@@ -316,7 +381,7 @@ class AssetCollector:
             return await asyncio.shield(existing)
         if url in self._url_to_path:
             return self._url_to_path[url]
-        task = asyncio.create_task(self._store_resource_impl(url))
+        task = asyncio.create_task(self._safe_job(self._store_resource_impl(url), url, "asset"))
         self._inflight[url] = task
         try:
             return await asyncio.shield(task)
@@ -329,30 +394,60 @@ class AssetCollector:
             return None
         if url in self._url_to_path:
             return self._url_to_path[url]
-        if len(self._files) >= MAX_ASSET_COUNT or self._total_bytes >= MAX_ASSET_TOTAL_BYTES:
-            self.warnings.append("asset count or total size limit reached")
-            return None
         if self._robots is None or not self._robots.allows(url):
             self.warnings.append(f"robots or policy skipped asset: {url}")
+            self._skipped.append(f"{url} (robots/policy)")
             return None
-        remaining = MAX_ASSET_TOTAL_BYTES - self._total_bytes
-        fetched = await self._fetch(url, max_bytes=min(MAX_ASSET_BYTES, remaining))
+        with _bench.timer("asset.item"):
+            fetched = await self._fetch(url)
         if fetched is None:
+            self._failed.append(f"{url} (download failed)")
+            self._notify_failed(url, "assets", "download failed")
             return None
         data, content_type = fetched
+        if len(data) > SOFT_WARN_ASSET_BYTES and not self._warned_big:
+            self._warned_big = True
+            self.warnings.append(f"soft warning: large single asset kept ({len(data)} bytes): {url}")
+        if self._total_bytes + len(data) > SOFT_WARN_ASSET_TOTAL_BYTES and not self._warned_total:
+            self._warned_total = True
+            self.warnings.append(f"soft warning: total asset bytes exceeded {SOFT_WARN_ASSET_TOTAL_BYTES}; continuing")
+        if len(self._files) >= SOFT_WARN_ASSET_COUNT and not self._warned_count:
+            self._warned_count = True
+            self.warnings.append(f"soft warning: asset count exceeded {SOFT_WARN_ASSET_COUNT}; continuing")
         ext = _extension_for(url, content_type)
         if ext is None:
             self.warnings.append(f"unsupported asset type skipped: {url}")
+            self._skipped.append(f"{url} (unsupported type)")
             return None
         if not self._keep_images and ext in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico"}:
+            self._skipped.append(f"{url} (images disabled by user)")
             return None
         if not self._keep_fonts and ext in {".woff", ".woff2", ".ttf", ".otf"}:
+            self._skipped.append(f"{url} (fonts disabled by user)")
             return None
         archive_path = f"assets/{_sha(url)}{ext}"
         self._files[archive_path] = data
         self._url_to_path[url] = archive_path
         self._total_bytes += len(data)
+        self._downloaded.append(url)
+        self._notify_asset(url, archive_path, data, content_type)
         return archive_path
+
+    async def _safe_job(self, awaitable, url: str, kind: str):
+        """Isolate one asset/CSS failure so the rest of the archive still completes."""
+
+        try:
+            return await awaitable
+        except AssetCollectionCancelled:
+            raise
+        except MemoryError:
+            raise
+        except Exception as exc:
+            message = f"{kind} failed: {url} ({type(exc).__name__}: {exc})"[:500]
+            self.warnings.append(message)
+            self._failed.append(message)
+            self._notify_failed(url, "styles" if "stylesheet" in kind else "assets", message)
+            return None
 
     async def _sanitize_css(self, text: str, *, css_url: str, css_path: str) -> str:
         text = _CSS_COMMENT_RE.sub("", text)
@@ -389,7 +484,7 @@ class AssetCollector:
             return await asyncio.shield(existing)
         if url in self._url_to_path:
             return self._url_to_path[url]
-        task = asyncio.create_task(self._store_css_impl(url))
+        task = asyncio.create_task(self._safe_job(self._store_css_impl(url), url, "stylesheet"))
         self._inflight[url] = task
         try:
             return await asyncio.shield(task)
@@ -402,41 +497,43 @@ class AssetCollector:
             return None
         if url in self._url_to_path:
             return self._url_to_path[url]
-        if len(self._files) >= MAX_ASSET_COUNT or self._total_bytes >= MAX_ASSET_TOTAL_BYTES:
-            return None
         if self._robots is None or not self._robots.allows(url):
             self.warnings.append(f"robots or policy skipped stylesheet: {url}")
+            self._skipped.append(f"{url} (robots/policy)")
             return None
-        fetched = await self._fetch(url)
+        with _bench.timer("asset.item"):
+            fetched = await self._fetch(url)
         if fetched is None:
+            self._failed.append(f"{url} (download failed)")
+            self._notify_failed(url, "styles", "download failed")
             return None
         archive_path = f"assets/{_sha(url)}.css"
-        self._url_to_path[url] = archive_path
-        self._files[archive_path] = b""
         sanitized = await self._sanitize_css(fetched[0].decode("utf-8", errors="replace"), css_url=url, css_path=archive_path)
         data = sanitized.encode("utf-8")
-        if self._total_bytes + len(data) > MAX_ASSET_TOTAL_BYTES:
-            self._url_to_path.pop(url, None)
-            self._files.pop(archive_path, None)
-            return None
+        self._url_to_path[url] = archive_path
         self._files[archive_path] = data
         self._total_bytes += len(data)
+        self._downloaded.append(url)
+        self._notify_asset(url, archive_path, data, "text/css")
         return archive_path
 
     async def _store_inline_css(self, text: str, base_url: str) -> str:
-        key = f"inline:{base_url}:{len(self._files)}:{text}"
+        key = f"inline:{base_url}:{_sha(text)}"
         archive_path = f"assets/inline-{_sha(key)}.css"
+        if archive_path in self._files:
+            return archive_path
         sanitized = await self._sanitize_css(text, css_url=base_url, css_path=archive_path)
         data = sanitized.encode("utf-8")
-        if len(data) > MAX_ASSET_BYTES or self._total_bytes + len(data) > MAX_ASSET_TOTAL_BYTES or len(self._files) >= MAX_ASSET_COUNT:
-            self.warnings.append("inline stylesheet exceeds size limit")
-            return ""
         self._files[archive_path] = data
         self._total_bytes += len(data)
+        inline_url = f"inline:{base_url}:{_sha(text)}"
+        self._downloaded.append(inline_url)
+        self._notify_asset(inline_url, archive_path, data, "text/css")
         return archive_path
 
     async def collect(self, pages) -> AssetBundle:
-        bundle = AssetBundle()
+        with _bench.timer("asset.pre_robots"):
+            bundle = AssetBundle()
         try:
             await self._load_robots()
             page_slots: list[tuple[str, list[str]]] = []
@@ -448,6 +545,7 @@ class AssetCollector:
                 if path:
                     slots[index] = path
 
+            _queue_init_started = _bench.now()
             for page in pages:
                 page_url = normalize_http_url(page.final_url).url
                 decoded = decode_page(page)
@@ -487,6 +585,7 @@ class AssetCollector:
                                 image_seen.add(target)
                                 jobs.append(self._store_resource(target))
                 page_slots.append((page_url, slots))
+            _bench.record("asset.queue_init", _bench.now() - _queue_init_started)
             if jobs:
                 try:
                     await asyncio.gather(*jobs)
@@ -503,6 +602,9 @@ class AssetCollector:
         bundle.files = dict(self._files)
         bundle.url_to_path = dict(self._url_to_path)
         bundle.warnings = list(self.warnings)
+        bundle.downloaded = tuple(self._downloaded)
+        bundle.skipped = tuple(self._skipped)
+        bundle.failed = tuple(self._failed)
         return bundle
 
 

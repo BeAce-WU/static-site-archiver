@@ -1,4 +1,4 @@
-"""v0.7.0 test build: conservative concurrency, backoff, ZIP compression, default directory."""
+"""v0.9.0 test build: conservative concurrency, backoff, ZIP compression, default directory."""
 
 from __future__ import annotations
 

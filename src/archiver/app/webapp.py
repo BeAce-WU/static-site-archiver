@@ -13,6 +13,7 @@ import traceback
 from dataclasses import replace
 from pathlib import Path
 
+from archiver import bench as _bench
 from archiver.exporting.hashing import hash_output
 
 from .api import LocalApiServer
@@ -62,7 +63,19 @@ def _task_dict(record: TaskRecord) -> dict:
         "crawl_engine": record.crawl_engine,
         "external_output_mode": record.external_output_mode,
         "ignore_robots": record.ignore_robots,
+        "expert_mode": record.expert_mode,
+        "full_mode": record.full_mode,
         "error_code": record.error_code,
+        "asset_downloaded": list(record.asset_downloaded),
+        "asset_skipped": list(record.asset_skipped),
+        "asset_failed": list(record.asset_failed),
+        "staging_path": record.staging_path,
+        "cache_ready": record.cache_ready,
+        "archive_mode": record.archive_mode,
+        "integrity_ok": record.integrity_ok,
+        "integrity_report": record.integrity_report,
+        "link_reports": list(record.link_reports),
+        "link_samples": record.link_samples,
     }
 
 
@@ -128,6 +141,7 @@ class WebAPI:
     def _log_exception(self, action: str, exc: Exception) -> None:
         self._manager.write_log(f"{action}失败: {type(exc).__name__}: {exc}\n{traceback.format_exc()}")
 
+    @_bench.timed("ui.get_state")
     def get_state(self) -> dict:
         settings = self._manager.settings
         tasks = [_task_dict(record) for record in self._manager.list_tasks()]
@@ -149,6 +163,7 @@ class WebAPI:
             "counts": counts,
             "logFile": str(self._manager.log_file),
             "apiError": self.api_error,
+            "toolchain": self.toolchain_status().get("toolchain", {}),
         }
 
     def _spec_from_payload(self, data: dict) -> TaskSpec:
@@ -156,15 +171,24 @@ class WebAPI:
             raise ValueError("invalid task payload")
         settings = self._manager.settings
         output_dir = str(data.get("output_dir") or resolve_default_output_dir(settings, self._manager.paths)).strip()
+        content_format = str(data.get("content_format") or settings.default_content_format or "html")
+        preserve_style = bool(data.get("preserve_style", settings.preserve_style))
+        archive_mode = str(data.get("archive_mode") or ("mirror" if (settings.full_mode_enabled or settings.expert_mode_enabled) and preserve_style and content_format == "html" else "clean"))
+        max_pages = int(data.get("max_pages", settings.max_pages))
+        if archive_mode == "mirror":
+            max_pages = max(max_pages, 5000)
+        requested_depth = data.get("max_depth")
+        if requested_depth in (None, ""):
+            requested_depth = 512 if settings.expert_mode_enabled else (256 if settings.full_mode_enabled else settings.max_depth)
         spec = TaskSpec(
             start_url=str(data.get("url") or "").strip(),
             output_dir=output_dir,
             name=str(data.get("name") or "").strip(),
             path_prefix=(str(data.get("path_prefix") or "").strip() or None),
             container=str(data.get("container") or settings.output_format or "zip"),
-            content_format=str(data.get("content_format") or settings.default_content_format or "html"),
-            max_depth=int(data.get("max_depth", settings.max_depth)),
-            max_pages=int(data.get("max_pages", settings.max_pages)),
+            content_format=content_format,
+            max_depth=int(requested_depth),
+            max_pages=max_pages,
             request_interval_seconds=float(data.get("interval", settings.request_interval_seconds)),
             page_concurrency=int(data.get("page_concurrency", settings.page_concurrency)),
             resource_concurrency=int(data.get("resource_concurrency", settings.resource_concurrency)),
@@ -174,16 +198,20 @@ class WebAPI:
             external_output_mode=str(data.get("external_output_mode", settings.external_output_mode)),
             browser_path=str(data.get("browser_path", settings.browser_path)),
             ignore_robots=bool(data.get("ignore_robots", settings.ignore_robots)),
+            expert_mode=bool(settings.expert_mode_enabled),
+            full_mode=bool(settings.full_mode_enabled),
             keep_images=bool(data.get("keep_images", settings.keep_images)),
             keep_fonts=bool(data.get("keep_fonts", settings.keep_fonts)),
-            preserve_style=bool(data.get("preserve_style", settings.preserve_style)),
+            preserve_style=preserve_style,
+            archive_mode=archive_mode,
+            relax_to_whole_site=bool(data.get("relax_to_whole_site", False)),
             expected_sha256=str(data.get("expected_sha256") or "").strip(),
         )
         return self._manager._validate_spec(spec)
 
     @staticmethod
-    def _estimate_payload(token: str, estimate) -> dict:
-        return {
+    def _estimate_payload(token: str, estimate, spec: TaskSpec | None = None) -> dict:
+        payload = {
             "ok": True,
             "token": token,
             "pages_low": estimate.pages_low,
@@ -199,6 +227,20 @@ class WebAPI:
             "candidate_pages": [item.to_dict() for item in estimate.candidate_pages],
             "candidate_resources": [item.to_dict() for item in estimate.candidate_resources],
         }
+        if spec is not None:
+            payload.update({
+                "effective_path_prefix": spec.path_prefix or "",
+                "max_depth": spec.max_depth,
+                "max_pages": spec.max_pages,
+                "range_summary": {
+                    "effective_path_prefix": spec.path_prefix or "",
+                    "same_origin": True,
+                    "external_fetch": False,
+                    "depth_safety_cap": spec.max_depth,
+                    "page_limit": spec.max_pages,
+                },
+            })
+        return payload
 
     def _store_estimate(self, token: str, spec: TaskSpec, estimate) -> None:
         now = time.monotonic()
@@ -216,7 +258,7 @@ class WebAPI:
             estimate = self._manager.estimate_spec(spec)
             token = secrets.token_hex(12)
             self._store_estimate(token, spec, estimate)
-            return self._estimate_payload(token, estimate)
+            return self._estimate_payload(token, estimate, spec)
         except Exception as exc:
             self._log_exception("预扫描", exc)
             return {"ok": False, "error": "prescan_failed"}
@@ -307,10 +349,11 @@ class WebAPI:
                 return {"ok": False, "error": "scan_not_found"}
             snapshot = {key: value for key, value in item.items() if key not in {"estimate", "spec", "cancel"}}
             estimate = item.get("estimate")
+            spec = item.get("spec")
             status = item.get("status")
         result = {"ok": True, "scan_id": scan_id, **snapshot}
         if status == "done" and estimate is not None:
-            result["result"] = self._estimate_payload(scan_id, estimate)
+            result["result"] = self._estimate_payload(scan_id, estimate, spec)
         return result
 
     def cancel_scan(self, scan_id: str) -> dict:
@@ -470,14 +513,98 @@ class WebAPI:
             self._log_exception("重新计算哈希", exc)
             return {"ok": False}
 
+    def repackage_task(self, task_id: str) -> dict:
+        try:
+            ok = self._manager.repackage_task(task_id)
+            return {"ok": bool(ok), "error_code": "" if ok else "resume_cache_incomplete"}
+        except Exception as exc:
+            self._log_exception("本地重新打包", exc)
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
+    def replenish_resources(self, task_id: str) -> dict:
+        try:
+            ok = self._manager.replenish_resources(task_id)
+            return {"ok": bool(ok), "error_code": "" if ok else "resume_cache_incomplete"}
+        except Exception as exc:
+            self._log_exception("只补资源", exc)
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
+    def get_toolbox(self) -> dict:
+        try:
+            from .engines import detect_engine_paths
+            from .toolchain import toolchain_status
+            from .toolbox import ToolboxService, toolbox_capabilities
+            status = toolchain_status()
+            toolchain = {"external_engines": status.get("external_engines", [])}
+            caps = toolbox_capabilities(self._manager.settings, toolchain)
+            if caps.get("expert_mode_enabled"):
+                svc = ToolboxService(self._manager)
+                for item in svc._load_tools():
+                    caps["tools"].append({**item, "category": "expert_user", "required_mode": "expert", "required_mode_name": "expert", "locked": False, "available": True, "missing_hint": "",
+                        "advanced_options": [{"key": "execute", "label": "显式运行此用户工具", "required_mode": "expert", "required_mode_name": "expert", "locked": False}]})
+            caps["default_output_dir"] = str(getattr(self._manager.settings, "default_output_dir", "") or "")
+            st = self._manager.settings
+            caps["current_settings"] = {"crawl_engine": st.crawl_engine, "external_engine": st.external_engine, "external_engine_path": st.external_engine_path, "browser_path": st.browser_path}
+            return {"ok": True, **caps}
+        except Exception as exc:
+            self._log_exception("读取工具箱能力", exc)
+            return {"ok": False, "error_code": "toolbox_failed"}
+
+    def toolbox_download(self, payload: dict) -> dict:
+        try:
+            from .toolbox import ToolboxService
+            return ToolboxService(self._manager).download_resources(payload or {})
+        except Exception as exc:
+            self._log_exception("同源文件资源获取", exc)
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
+    def toolbox_user_tools(self) -> dict:
+        try:
+            from .toolbox import ToolboxService
+            return ToolboxService(self._manager).list_user_tools()
+        except Exception as exc:
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
+    def toolbox_save_user_tool(self, payload: dict) -> dict:
+        try:
+            from .toolbox import ToolboxService
+            return ToolboxService(self._manager).save_user_tool(payload or {})
+        except Exception as exc:
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
+    def toolbox_delete_user_tool(self, payload: dict) -> dict:
+        try:
+            from .toolbox import ToolboxService
+            return ToolboxService(self._manager).delete_user_tool(payload or {})
+        except Exception as exc:
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
+    def toolbox_run_user_tool(self, payload: dict) -> dict:
+        try:
+            from .toolbox import ToolboxService
+            return ToolboxService(self._manager).run_user_tool(payload or {})
+        except Exception as exc:
+            return {"ok": False, "error_code": classify_error(str(exc))}
+
     def detect_engines(self) -> dict:
         try:
             from .engines import detect_engine_paths
+            from .toolchain import toolchain_status
 
-            return {"ok": True, **detect_engine_paths()}
+            status = toolchain_status()
+            return {"ok": True, **detect_engine_paths(), "external": status.get("external_engines", [])}
         except Exception as exc:
             self._log_exception("检测外部引擎", exc)
             return {"ok": False}
+
+    def toolchain_status(self) -> dict:
+        try:
+            from .toolchain import toolchain_status
+
+            return {"ok": True, "toolchain": toolchain_status()}
+        except Exception as exc:
+            self._log_exception("检测工具链", exc)
+            return {"ok": False, "toolchain": {}}
 
     def _task_action(self, task_id: str, action: str) -> dict:
         try:
@@ -604,9 +731,23 @@ class WebAPI:
                 "page_concurrency", "resource_concurrency",
                 "full_mode_enabled", "crawl_engine", "external_engine", "external_engine_path",
                 "external_output_mode", "browser_path", "ignore_robots", "keep_images", "keep_fonts",
+                "expert_mode_enabled",
             }
             changes = {key: value for key, value in patch.items() if key in allowed}
+            previous = self._manager.settings
             saved = self._manager.update_settings(replace(self._manager.settings, **changes))
+            if saved.full_mode_enabled and not previous.full_mode_enabled:
+                self._manager.write_log("满血/实验模式已开启：用户已完成一次风险确认；本机日志，不上传")
+            elif previous.full_mode_enabled and not saved.full_mode_enabled:
+                self._manager.write_log("满血/实验模式已关闭，恢复标准模式默认边界")
+            if saved.expert_mode_enabled and not previous.expert_mode_enabled:
+                self._manager.write_log("专家/自担责任模式已开启：用户已完成三次风险确认；仅本机日志记录，不上传")
+            elif previous.expert_mode_enabled and not saved.expert_mode_enabled:
+                self._manager.write_log("专家/自担责任模式已关闭，已恢复标准/满血默认边界")
+            if saved.ignore_robots and not previous.ignore_robots:
+                self._manager.write_log("忽略 robots.txt 已在专家模式中由用户单独勾选开启（本机日志，不上传）")
+            elif previous.ignore_robots and not saved.ignore_robots:
+                self._manager.write_log("忽略 robots.txt 已关闭，恢复遵守 robots")
             return {"ok": True, "settings": saved.to_dict(), "defaultOutputDir": resolve_default_output_dir(saved, self._manager.paths)}
         except Exception as exc:
             self._log_exception("保存设置", exc)
@@ -723,7 +864,7 @@ def run(home: Path, *, smoke_test: bool = False) -> int:
         window.events.closing += on_closing
         if smoke_test:
             result_path = manager.paths.data_dir / "smoke-result.json"
-            webview.start(_smoke_worker, (window, api, 18.0, result_path), gui="edgechromium", icon=icon_path, private_mode=False, storage_path=str(home / "data" / "webview2-v0.7.0"))
+            webview.start(_smoke_worker, (window, api, 18.0, result_path), gui="edgechromium", icon=icon_path, private_mode=False, storage_path=str(home / "data" / "webview2-v0.9.1"))
             try:
                 import json
 
@@ -731,7 +872,7 @@ def run(home: Path, *, smoke_test: bool = False) -> int:
                 return 0 if result.get("ok") else 1
             except Exception:
                 return 1
-        webview.start(gui="edgechromium", icon=icon_path, private_mode=False, storage_path=str(home / "data" / "webview2-v0.7.0"))
+        webview.start(gui="edgechromium", icon=icon_path, private_mode=False, storage_path=str(home / "data" / "webview2-v0.9.1"))
         return 0
     finally:
         if api._tray is not None:

@@ -22,14 +22,14 @@ $env:PYTHONPATH = "src"
 仅在本地 Windows + 已准备的便携 Python/site-packages 上构建；需要系统自带 .NET Framework `csc.exe`。构建脚本会现编译 `packaging/launcher.cs` 与 `packaging/FolderPicker.cs`，仓库不提交预编译的 `FolderPicker.exe` 或 `StaticSiteArchiver.exe`。
 
 ```powershell
-python scripts/build_portable.py --stage-dir build/stage-v0.7.0 `
+python scripts/build_portable.py --stage-dir build/stage-v0.9.1 `
   --python-source <便携Python目录> --packages-source <site-packages目录>
 ```
 
 `--stage-dir` 必须是新目录。构建后建议用全新 home 做烟测：
 
 ```powershell
-.\\build\\stage-v0.7.0\\StaticSiteArchiver-v0.7.0\\StaticSiteArchiver.exe --home <全新临时目录> --smoke-test
+.\\build\\stage-v0.9.1\\StaticSiteArchiver-v0.9.1\\StaticSiteArchiver.exe --home <全新临时目录> --smoke-test
 ```
 
 `--home` 只用于开发/测试，不要在仓库内创建个人 data；临时目录请自行放在仓库外并清理。

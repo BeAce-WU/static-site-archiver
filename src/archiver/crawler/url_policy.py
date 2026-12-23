@@ -213,6 +213,31 @@ def normalize_http_url(value: str) -> NormalizedUrl:
     return NormalizedUrl(scheme=scheme, host=host, port=port, path=path, query=query)
 
 
+def infer_branch_prefix(start_url: str) -> str:
+    """Infer a same-origin branch prefix from an entry URL.
+
+    ``/rust``, ``/rust/`` and ``/rust/index.html`` all identify ``/rust``;
+    ``/rust-extra`` is a sibling and never matches. Explicit path_prefix
+    values still go through the normal same-origin and query validation.
+    """
+
+    parsed = normalize_http_url(start_url)
+    path = parsed.path or "/"
+    if path == "/":
+        return "/"
+    if path.endswith("/"):
+        return path.rstrip("/") or "/"
+    last = path.rsplit("/", 1)[-1]
+    if "." in last:
+        return path.rsplit("/", 1)[0].rstrip("/") or "/"
+    # A single top-level segment such as /rust is a branch entry even
+    # without a trailing slash. Multi-segment extensionless URLs keep the
+    # established parent-directory interpretation (e.g. /docs/start).
+    if path.count("/") == 1:
+        return path.rstrip("/") or "/"
+    return path.rsplit("/", 1)[0].rstrip("/") or "/"
+
+
 @dataclass(frozen=True, slots=True)
 class CrawlScope:
     """Same-origin plus segment-aware path-prefix boundary."""
@@ -226,8 +251,7 @@ class CrawlScope:
     def from_start(cls, start_url: str, path_prefix: str | None = None) -> CrawlScope:
         start = normalize_http_url(start_url)
         if path_prefix is None:
-            raw_path = start.path.rsplit("/", 1)[0] + "/"
-            normalized_prefix = _normalize_path(raw_path)
+            normalized_prefix = infer_branch_prefix(start_url)
         else:
             if not isinstance(path_prefix, str):
                 raise UrlPolicyError("path prefix must be a string")
@@ -337,16 +361,18 @@ class AddressPolicy:
     cannot be enabled through user-facing configuration.
     """
 
-    __slots__ = ("_resolver", "_allow_loopback_for_tests")
+    __slots__ = ("_resolver", "_allow_loopback_for_tests", "_allow_private")
 
     def __init__(
         self,
         resolver: AddressResolver = resolve_socket_addresses,
         *,
         allow_loopback_for_tests: bool = False,
+        allow_private: bool = False,
     ) -> None:
         self._resolver = resolver
         self._allow_loopback_for_tests = bool(allow_loopback_for_tests)
+        self._allow_private = bool(allow_private)
 
     async def validate(self, url: NormalizedUrl) -> None:
         try:
@@ -365,5 +391,25 @@ class AddressPolicy:
                 raise UnsafeAddressError("resolver returned an invalid IP address") from exc
         if self._allow_loopback_for_tests and all(ip.is_loopback for ip in parsed):
             return
+        if self._allow_private and all(
+            ip.is_loopback or (ip.is_private and not ip.is_link_local) for ip in parsed
+        ):
+            return
         if any(not _is_public_ip(ip) for ip in parsed):
             raise UnsafeAddressError(f"target {url.host!r} resolves to a non-public address")
+
+    async def targets_non_public(self, url: NormalizedUrl) -> bool:
+        """Return whether the explicit target resolves to a private/loopback address."""
+
+        try:
+            raw_addresses = await self._resolver(url.host, url.port)
+        except Exception:
+            return False
+        for raw in raw_addresses:
+            try:
+                ip = ipaddress.ip_address(str(raw).split("%", 1)[0])
+            except ValueError:
+                continue
+            if not _is_public_ip(ip):
+                return True
+        return False

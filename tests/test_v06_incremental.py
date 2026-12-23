@@ -1,4 +1,4 @@
-"""Incremental v0.7.0 coverage: async scan/candidates, layout cleanup, persistence, fallback."""
+"""Incremental v0.9.0 coverage: async scan/candidates, layout cleanup, persistence, fallback."""
 
 from __future__ import annotations
 

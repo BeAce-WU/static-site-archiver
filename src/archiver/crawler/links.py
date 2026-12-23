@@ -133,9 +133,20 @@ def extract_links(html: str, document_url: str) -> tuple[str, ...]:
     parser = _StaticLinkParser()
     parser.feed(html)
     parser.close()
-    effective_base = (
-        urljoin(document_url, parser.base_href)
-        if parser.base_href is not None
-        else document_url
-    )
-    return tuple(urljoin(effective_base, href) for href in parser.anchors)
+    try:
+        effective_base = (
+            urljoin(document_url, parser.base_href)
+            if parser.base_href is not None
+            else document_url
+        )
+    except ValueError:
+        # A malformed <base> (for example an unescaped non-ASCII authority
+        # that urlsplit rejects under NFKC) must not discard every valid link.
+        effective_base = document_url
+    resolved: list[str] = []
+    for href in parser.anchors:
+        try:
+            resolved.append(urljoin(effective_base, href))
+        except ValueError:
+            continue
+    return tuple(resolved)

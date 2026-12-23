@@ -152,7 +152,7 @@ async def api_flow_check(tmp_path: Path, routes: dict) -> None:
         assert _request(base, "/api/v1/health", token=None)[0] == 401
         assert _request(base, "/api/v1/health", token="wrong-token")[0] == 401
         status, health = _request(base, "/api/v1/health", token=token)
-        assert status == 200 and health["version"] == "0.7.0"
+        assert status == 200 and health["version"] == "0.9.1"
         with LocalTestServer({"/robots.txt": routes["/robots.txt"], "/docs/": routes["/docs/"]}) as server:
             status, payload = _request(
                 base,

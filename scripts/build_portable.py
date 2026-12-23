@@ -19,7 +19,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 NAME = "StaticSiteArchiver"
-VERSION = "0.7.0"
+VERSION = "0.9.1"
 PRODUCT_DIR = f"{NAME}-v{VERSION}"
 # Third-party packages occasionally ship their own test suites; none are
 # needed at runtime, and the product must not carry tests directories.
